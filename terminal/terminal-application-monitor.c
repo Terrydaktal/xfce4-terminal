@@ -549,16 +549,30 @@ terminal_application_title_format (const gchar *title,
 {
   GString *result = g_string_new (NULL);
   gboolean found = FALSE;
+  gboolean is_agy;
   if (label == NULL || label[0] == '\0' || !g_utf8_validate (label, -1, NULL)
       || !g_utf8_validate (title, -1, NULL))
     {
       g_string_free (result, TRUE);
       return g_strdup (title);
     }
+
+  /* agy's updater renames the running image to agy.<timestamp>.old.
+   * Keep that filename for process identification and use agy in the title. */
+  if (g_str_has_prefix (label, "agy."))
+    {
+      const gchar *timestamp = label + strlen ("agy.");
+      gsize digits = strspn (timestamp, "0123456789");
+      if (digits > 0 && g_str_equal (timestamp + digits, ".old"))
+        label = "agy";
+    }
+  is_agy = g_str_equal (label, "agy");
+
   for (const gchar *position = title; *position != '\0';)
     {
       const gchar *cursor = position;
       const gchar *letter = label;
+      const gchar *suffix;
       gboolean boundary = position == title || (position - title >= 3 && strncmp (position - 3, " - ", 3) == 0);
       while (boundary && *letter != '\0' && *cursor != '\0'
              && g_unichar_tolower (g_utf8_get_char (letter)) == g_unichar_tolower (g_utf8_get_char (cursor)))
@@ -568,10 +582,14 @@ terminal_application_title_format (const gchar *title,
           if (g_str_has_prefix (cursor, "\314\266"))
             cursor += 2;
         }
+      suffix = cursor;
+      if (boundary && *letter == '\0' && is_agy
+          && (g_str_has_prefix (suffix, " -c ") || g_str_equal (suffix, " -c")))
+        suffix += strlen (" -c");
       if (boundary && *letter == '\0'
-          && (*cursor == '\0' || g_str_has_prefix (cursor, " - ") || g_str_has_prefix (cursor, ": ")
-              || g_str_has_prefix (cursor, " /") || g_str_has_prefix (cursor, " ~/")
-              || g_str_equal (cursor, " ~") || g_str_has_prefix (cursor, " ~ - ")))
+          && (*suffix == '\0' || g_str_has_prefix (suffix, " - ") || g_str_has_prefix (suffix, ": ")
+              || g_str_has_prefix (suffix, " /") || g_str_has_prefix (suffix, " ~/")
+              || g_str_equal (suffix, " ~") || g_str_has_prefix (suffix, " ~ - ")))
         {
           while (position < cursor)
             {

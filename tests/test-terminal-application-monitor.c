@@ -393,6 +393,32 @@ title_format (void)
 }
 
 static void
+title_with_retired_agy (void)
+{
+  const gchar *retired = "agy.1795620465912087331.old";
+  const gchar *title = "tmux: gboard - agy -c ~/t/gboard - Terminal";
+  const gchar *expected = "tmux: gboard - a\314\266g\314\266y\314\266 -c ~/t/gboard - Terminal";
+  g_autofree gchar *stale = terminal_application_title_format (title, retired, TRUE);
+  g_autofree gchar *repeat = terminal_application_title_format (stale, retired, TRUE);
+  g_autofree gchar *fresh = terminal_application_title_format (stale, "agy", FALSE);
+  g_autofree gchar *direct = terminal_application_title_format ("agy -c /tmp/project - Terminal", retired, TRUE);
+  g_autofree gchar *fallback = terminal_application_title_format ("project - Terminal", retired, TRUE);
+  g_autofree gchar *incidental = terminal_application_title_format ("Notes about agy -c ~/project", retired, TRUE);
+  g_autofree gchar *long_option = terminal_application_title_format ("agy -config ~/project", retired, TRUE);
+  g_autofree gchar *unrelated = terminal_application_title_format ("agy.notes.old - Terminal", "agy.notes.old", TRUE);
+
+  g_assert_cmpstr (stale, ==, expected);
+  g_assert_cmpstr (repeat, ==, expected);
+  g_assert_cmpstr (fresh, ==, title);
+  g_assert_cmpstr (direct, ==, "a\314\266g\314\266y\314\266 -c /tmp/project - Terminal");
+  g_assert_cmpstr (fallback, ==, "a\314\266g\314\266y\314\266 - project - Terminal");
+  g_assert_cmpstr (incidental, ==, "a\314\266g\314\266y\314\266 - Notes about agy -c ~/project");
+  g_assert_cmpstr (long_option, ==, "a\314\266g\314\266y\314\266 - agy -config ~/project");
+  g_assert_cmpstr (unrelated, ==, "a\314\266g\314\266y\314\266.\314\266n\314\266o\314\266t\314\266e\314\266s\314\266"
+                                 ".\314\266o\314\266l\314\266d\314\266 - Terminal");
+}
+
+static void
 title_with_directory (void)
 {
   const gchar *input[] = { "fish ~", "fish ~ - Terminal", "fish ~/repos/project - Terminal",
@@ -445,6 +471,7 @@ main (int argc, char **argv)
   g_test_init (&argc, &argv, NULL);
   g_setenv ("TERM", "xterm-256color", TRUE);
   g_test_add_func ("/application/title-format", title_format);
+  g_test_add_func ("/application/title-with-retired-agy", title_with_retired_agy);
   g_test_add_func ("/application/title-with-directory", title_with_directory);
   g_test_add ("/application/replacement-and-rollback", Fixture, NULL, setup, replacement, teardown);
   g_test_add ("/application/exec-in-same-pid", Fixture, GINT_TO_POINTER (1), setup, replacement, teardown);
