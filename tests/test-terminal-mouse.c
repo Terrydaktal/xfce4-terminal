@@ -294,6 +294,86 @@ selection_tmux_command (const gchar *binary, const gchar *socket, const gchar *c
 
 #ifdef HAVE_PRIVATE_VTE_SELECTION_FIX
 static void
+native_edge_selection_without_history (Fixture *fixture, gconstpointer data)
+{
+  gboolean down = GPOINTER_TO_UINT (data) != 0;
+  glong rows = vte_terminal_get_row_count (fixture->terminal);
+  g_autoptr (GString) output = g_string_new ("\033[?1000l\033[?1002l\033[H\033[2J\033[3J");
+  for (glong row = 0; row < rows; row++)
+    g_string_append (output, row + 1 < rows ? "0123456789 abcdef\r\n" : "0123456789 abcdef");
+  vte_terminal_feed (fixture->terminal, output->str, output->len);
+  settle ();
+  GtkAdjustment *adjustment = gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (fixture->widget));
+  gdouble initial = gtk_adjustment_get_value (adjustment);
+  GtkClipboard *clipboard = gtk_clipboard_get (GDK_SELECTION_CLIPBOARD);
+  gtk_clipboard_set_text (clipboard, "unchanged clipboard", -1);
+  gdouble edge = down ? rows - 0.5 : 0.5;
+  mouse_event_at (fixture, GDK_BUTTON_PRESS, 1, 0, 8.1, down ? rows - 1.5 : 1.5);
+  for (guint i = 0; i < 6; i++)
+    {
+      glong column = 4 + i % 2;
+      g_autofree gchar *expected = down
+        ? g_strdup_printf ("89 abcdef\n%.*s", (gint) column, "0123456789 abcdef")
+        : g_strdup_printf ("%s\n01234567", "0123456789 abcdef" + column);
+      mouse_event_at (fixture, GDK_MOTION_NOTIFY, 1, GDK_BUTTON1_MASK, column + 0.1, edge);
+      assert_selection (fixture, expected);
+      settle ();
+      assert_selection (fixture, expected);
+    }
+  for (guint i = 0; i < 4; i++)
+    settle ();
+  assert_selection (fixture, down ? "89 abcdef\n01234" : "56789 abcdef\n01234567");
+  mouse_event_at (fixture, GDK_BUTTON_RELEASE, 1, GDK_BUTTON1_MASK, 5.1, edge);
+  g_assert_cmpfloat (gtk_adjustment_get_value (adjustment), ==, initial);
+  g_autofree gchar *text = gtk_clipboard_wait_for_text (clipboard);
+  g_assert_cmpstr (text, ==, "unchanged clipboard");
+}
+
+static void
+native_edge_selection_at_history_limit (Fixture *fixture, gconstpointer data)
+{
+  gboolean down = GPOINTER_TO_UINT (data) != 0;
+  g_autoptr (GString) output = g_string_new ("\033[?1000l\033[?1002l\033[H\033[2J\033[3J");
+  for (guint row = 0; row < 20; row++)
+    g_string_append_printf (output, "row-%03u alpha beta gamma%s", row, row < 19 ? "\r\n" : "");
+  vte_terminal_feed (fixture->terminal, output->str, output->len);
+  settle ();
+  GtkAdjustment *adjustment = gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (fixture->widget));
+  gdouble lower = gtk_adjustment_get_lower (adjustment);
+  gdouble upper = gtk_adjustment_get_upper (adjustment) - gtk_adjustment_get_page_size (adjustment);
+  g_assert_cmpfloat (upper, >, lower);
+  gtk_adjustment_set_value (adjustment, down ? lower : upper);
+  settle ();
+  GtkClipboard *clipboard = gtk_clipboard_get (GDK_SELECTION_CLIPBOARD);
+  gtk_clipboard_set_text (clipboard, "unchanged clipboard", -1);
+  glong rows = vte_terminal_get_row_count (fixture->terminal);
+  gdouble edge = down ? rows - 0.5 : 0.5;
+  mouse_event_at (fixture, GDK_BUTTON_PRESS, 1, 0, 8.1, down ? rows - 2.5 : 2.5);
+  mouse_event_at (fixture, GDK_MOTION_NOTIFY, 1, GDK_BUTTON1_MASK, 4.1, edge);
+  gint64 deadline = g_get_monotonic_time () + 3 * G_USEC_PER_SEC;
+  gdouble limit = down ? upper : lower;
+  while (gtk_adjustment_get_value (adjustment) != limit && g_get_monotonic_time () < deadline)
+    settle ();
+  g_assert_cmpfloat (gtk_adjustment_get_value (adjustment), ==, limit);
+  g_autofree gchar *selected = vte_terminal_get_text_selected (fixture->terminal, VTE_FORMAT_TEXT);
+  g_assert_true (down ? g_str_has_suffix (selected, "\nrow-") : g_str_has_prefix (selected, "000 alpha beta gamma\n"));
+  for (guint i = 0; i < 4; i++)
+    {
+      settle ();
+      assert_selection (fixture, selected);
+    }
+  mouse_event_at (fixture, GDK_MOTION_NOTIFY, 1, GDK_BUTTON1_MASK, 5.1, edge);
+  g_clear_pointer (&selected, g_free);
+  selected = vte_terminal_get_text_selected (fixture->terminal, VTE_FORMAT_TEXT);
+  g_assert_true (down ? g_str_has_suffix (selected, "\nrow-0") : g_str_has_prefix (selected, "00 alpha beta gamma\n"));
+  mouse_event_at (fixture, GDK_BUTTON_RELEASE, 1, GDK_BUTTON1_MASK, 5.1, edge);
+  settle ();
+  assert_selection (fixture, selected);
+  g_autofree gchar *text = gtk_clipboard_wait_for_text (clipboard);
+  g_assert_cmpstr (text, ==, "unchanged clipboard");
+}
+
+static void
 native_edge_autoscroll (Fixture *fixture, gconstpointer data)
 {
   gboolean down = GPOINTER_TO_UINT (data) != 0;
@@ -326,7 +406,13 @@ native_edge_autoscroll (Fixture *fixture, gconstpointer data)
     settle ();
   g_assert_cmpfloat ((gtk_adjustment_get_value (adjustment) - first) * direction, >, 0);
   g_assert_true (vte_terminal_get_has_selection (fixture->terminal));
-  mouse_event_at (fixture, GDK_BUTTON_RELEASE, 1, GDK_BUTTON1_MASK, 3.1, edge_row);
+  mouse_event_at (fixture, GDK_MOTION_NOTIFY, 1, GDK_BUTTON1_MASK, 3.1, 3.5);
+  settle ();
+  gdouble inside = gtk_adjustment_get_value (adjustment);
+  for (guint i = 0; i < 3; i++)
+    settle ();
+  g_assert_cmpfloat (gtk_adjustment_get_value (adjustment), ==, inside);
+  mouse_event_at (fixture, GDK_BUTTON_RELEASE, 1, GDK_BUTTON1_MASK, 3.1, 3.5);
   settle ();
   gdouble released = gtk_adjustment_get_value (adjustment);
   for (guint i = 0; i < 3; i++)
@@ -904,6 +990,10 @@ main (int argc, char **argv)
   g_test_add ("/mouse/tmux-box-bottom-edge-drag-autoscroll", Fixture, GUINT_TO_POINTER (8), setup, selection_through_tmux, teardown);
   g_test_add ("/mouse/native-edge-drag-autoscroll", Fixture, NULL, setup, native_edge_autoscroll, teardown);
   g_test_add ("/mouse/native-bottom-edge-drag-autoscroll", Fixture, GUINT_TO_POINTER (1), setup, native_edge_autoscroll, teardown);
+  g_test_add ("/mouse/native-top-edge-without-history", Fixture, NULL, setup, native_edge_selection_without_history, teardown);
+  g_test_add ("/mouse/native-bottom-edge-without-history", Fixture, GUINT_TO_POINTER (1), setup, native_edge_selection_without_history, teardown);
+  g_test_add ("/mouse/native-top-edge-history-limit", Fixture, NULL, setup, native_edge_selection_at_history_limit, teardown);
+  g_test_add ("/mouse/native-bottom-edge-history-limit", Fixture, GUINT_TO_POINTER (1), setup, native_edge_selection_at_history_limit, teardown);
 #endif
   g_test_add ("/mouse/hyperlink-shortcuts", Fixture, GINT_TO_POINTER (1), setup, hyperlink_shortcuts, teardown);
   return g_test_run ();

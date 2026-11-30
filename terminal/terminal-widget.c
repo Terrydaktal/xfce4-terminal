@@ -130,6 +130,8 @@ terminal_widget_finalize (GObject *object);
 static void
 terminal_widget_dispose (GObject *object);
 static void
+terminal_widget_stop_edge_scroll (TerminalWidget *widget);
+static void
 terminal_widget_set_property (GObject *object,
                               guint prop_id,
                               const GValue *value,
@@ -287,6 +289,9 @@ struct _TerminalWidget
   pid_t tmux_selection_client;
   gboolean tmux_selection_drag_failed;
   gdouble selection_press_y;
+  guint selection_edge_timer;
+  gint selection_edge_direction;
+  GdkEvent *selection_edge_motion;
   gboolean native_right_click;
   gboolean link_selection_drag_pending;
   gdouble link_selection_click_x;
@@ -704,6 +709,7 @@ terminal_widget_dispose (GObject *object)
 {
   TerminalWidget *widget = TERMINAL_WIDGET (object);
 
+  terminal_widget_stop_edge_scroll (widget);
   g_clear_pointer (&widget->wrapped_path_row_regex, vte_regex_unref);
 
   if (widget->unearth_search != NULL)
@@ -2936,6 +2942,72 @@ terminal_widget_selection_modifiers (TerminalWidget *widget,
 
 
 
+static void
+terminal_widget_stop_edge_scroll (TerminalWidget *widget)
+{
+  g_clear_handle_id (&widget->selection_edge_timer, g_source_remove);
+  g_clear_pointer (&widget->selection_edge_motion, gdk_event_free);
+  widget->selection_edge_direction = 0;
+}
+
+
+#ifdef HAVE_PRIVATE_VTE_SELECTION_FIX
+static gboolean
+terminal_widget_edge_scroll (gpointer data)
+{
+  g_autoptr (GObject) owner = g_object_ref (G_OBJECT (data));
+  TerminalWidget *widget = TERMINAL_WIDGET (owner);
+  VteTerminal *terminal = VTE_TERMINAL (widget);
+  GtkAdjustment *adjustment = gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (widget));
+  glong sx, sy, ex, ey;
+  gboolean rectangle, beginning, reverse;
+  gdouble value = gtk_adjustment_get_value (adjustment);
+  gdouble lower = gtk_adjustment_get_lower (adjustment);
+  gdouble upper = MAX (lower, gtk_adjustment_get_upper (adjustment) - gtk_adjustment_get_page_size (adjustment));
+  gdouble next = CLAMP (value + widget->selection_edge_direction, lower, upper);
+
+  if (gtk_widget_get_mapped (GTK_WIDGET (widget)) && next != value
+      && vte_terminal_get_selection_drag_bounds (terminal, &sx, &sy, &ex, &ey,
+                                                 &rectangle, &beginning, &reverse))
+    {
+      GdkEvent *motion = gdk_event_copy (widget->selection_edge_motion);
+      gtk_adjustment_set_value (adjustment, next);
+      /* Re-resolve at the real pointer column in the newly visible history.
+       * A synthetic outside-window event would force selection to a line end. */
+      if (widget->selection_edge_timer != 0)
+        GTK_WIDGET_CLASS (terminal_widget_parent_class)->motion_notify_event (
+          GTK_WIDGET (widget), &motion->motion);
+      gdk_event_free (motion);
+      return widget->selection_edge_timer != 0 ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+    }
+
+  widget->selection_edge_timer = 0;
+  terminal_widget_stop_edge_scroll (widget);
+  return G_SOURCE_REMOVE;
+}
+
+
+static gboolean
+terminal_widget_start_edge_scroll (TerminalWidget *widget, GdkEvent *motion, gint direction)
+{
+  GtkAdjustment *adjustment = gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (widget));
+  gdouble value = gtk_adjustment_get_value (adjustment);
+  if ((direction < 0 && value <= gtk_adjustment_get_lower (adjustment))
+      || (direction > 0 && value >= gtk_adjustment_get_upper (adjustment) - gtk_adjustment_get_page_size (adjustment)))
+    return FALSE;
+
+  if (widget->selection_edge_direction != direction)
+    terminal_widget_stop_edge_scroll (widget);
+  g_clear_pointer (&widget->selection_edge_motion, gdk_event_free);
+  widget->selection_edge_motion = gdk_event_copy (motion);
+  widget->selection_edge_direction = direction;
+  if (widget->selection_edge_timer == 0)
+    widget->selection_edge_timer = g_timeout_add (50, terminal_widget_edge_scroll, widget);
+  return TRUE;
+}
+#endif
+
+
 static gboolean
 terminal_widget_scroll_event (GtkWidget *widget, GdkEventScroll *event)
 {
@@ -2983,7 +3055,10 @@ terminal_widget_button_release_event (GtkWidget *widget,
     }
 
   if (event->button == 1)
-    terminal_widget->link_selection_drag_pending = FALSE;
+    {
+      terminal_widget_stop_edge_scroll (terminal_widget);
+      terminal_widget->link_selection_drag_pending = FALSE;
+    }
 
   if (event->button != 1 || terminal_widget->mouse_selection == TERMINAL_MOUSE_SELECTION_DEFAULT)
     return GTK_WIDGET_CLASS (terminal_widget_parent_class)->button_release_event (widget, event);
@@ -3015,6 +3090,7 @@ terminal_widget_motion_notify_event (GtkWidget *widget,
   TerminalWidget *terminal_widget = TERMINAL_WIDGET (widget);
   GdkEvent *forwarded;
   gboolean handled;
+  gboolean edge_scrolling = FALSE;
 
   if (terminal_widget->native_right_click && (event->state & GDK_BUTTON3_MASK))
     return TRUE;
@@ -3033,7 +3109,10 @@ terminal_widget_motion_notify_event (GtkWidget *widget,
     }
 
   if (!(event->state & GDK_BUTTON1_MASK))
-    return GTK_WIDGET_CLASS (terminal_widget_parent_class)->motion_notify_event (widget, event);
+    {
+      terminal_widget_stop_edge_scroll (terminal_widget);
+      return GTK_WIDGET_CLASS (terminal_widget_parent_class)->motion_notify_event (widget, event);
+    }
 
   forwarded = gdk_event_copy ((GdkEvent *) event);
   forwarded->motion.state = terminal_widget_selection_modifiers (terminal_widget, event->state);
@@ -3078,16 +3157,13 @@ terminal_widget_motion_notify_event (GtkWidget *widget,
               else
                 terminal_widget->tmux_selection_drag_failed = TRUE;
             }
-          else
-            {
-              /* VTE normally waits until the pointer leaves the widget. Use
-               * its existing timer as soon as the first/last row is reached. */
-              forwarded->motion.y = edge < 0 ? -1 : gtk_widget_get_allocated_height (widget) + 1;
-              GTK_WIDGET_CLASS (terminal_widget_parent_class)->motion_notify_event (widget, &forwarded->motion);
-            }
+          else if (event->y >= padding.top && event->y < bottom)
+            edge_scrolling = terminal_widget_start_edge_scroll (terminal_widget, forwarded, edge);
         }
     }
 #endif
+  if (!edge_scrolling)
+    terminal_widget_stop_edge_scroll (terminal_widget);
   gdk_event_free (forwarded);
   return handled;
 }
@@ -3119,6 +3195,7 @@ terminal_widget_button_press_event (GtkWidget *widget,
   if (event->type == GDK_BUTTON_PRESS && event->button == 1)
     {
       terminal_widget->mouse_selection = TERMINAL_MOUSE_SELECTION_DEFAULT;
+      terminal_widget_stop_edge_scroll (terminal_widget);
       terminal_widget->link_selection_drag_pending = FALSE;
       terminal_widget->tmux_selection_drag_failed = FALSE;
       terminal_widget->selection_press_y = event->y;

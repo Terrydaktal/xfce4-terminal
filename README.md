@@ -383,7 +383,9 @@ already-running older server. Existing sessions are not restarted automatically.
 
 While dragging, reaching the first or last row scrolls and keeps extending the
 selection, even when the pointer stops moving. Moving back inside or releasing
-stops autoscroll. Plain terminal windows use VTE's native scroll timer; local
+stops autoscroll. Plain terminal windows scroll retained history while keeping
+the real pointer column; partial-line selection remains stable when there is no
+history left to scroll. Local
 tmux windows hand the exact anchor and held gesture to the rebuilt tmux server.
 This also preserves Ctrl-drag box orientation. Release only finishes the
 highlight: it does not copy or jump to the bottom. Horizontal selection on an
