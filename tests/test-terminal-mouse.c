@@ -61,7 +61,7 @@ mouse_event_at (Fixture *fixture, GdkEventType type, guint button, guint state, 
       event->scroll.x = x;
       event->scroll.y = y;
       event->scroll.state = state;
-      event->scroll.direction = GDK_SCROLL_UP;
+      event->scroll.direction = button;
     }
   else
     {
@@ -579,7 +579,7 @@ selection_through_tmux (Fixture *fixture, gconstpointer data)
     g_assert_nonnull (strstr (input, "\033[<0;"));
   else
     g_assert_cmpstr (input, ==, "");
-  if (mode >= 5)
+  if (mode >= 5 && mode <= 8)
     {
       gboolean down = mode == 6 || mode == 8;
       guint modifiers = mode >= 7 ? GDK_CONTROL_MASK : 0;
@@ -632,6 +632,82 @@ selection_through_tmux (Fixture *fixture, gconstpointer data)
       g_assert_cmpstr (uncopied, ==, "unchanged buffer");
       g_autofree gchar *text = gtk_clipboard_wait_for_text (clipboard);
       g_assert_cmpstr (text, ==, "unchanged clipboard");
+    }
+  if (mode >= 9)
+    {
+      gboolean down = mode == 10 || mode == 12;
+      gboolean rectangle = mode == 11 || mode == 12;
+      guint modifiers = rectangle ? GDK_CONTROL_MASK : 0;
+      guint held = modifiers | GDK_BUTTON1_MASK;
+      guint direction = down ? GDK_SCROLL_DOWN : GDK_SCROLL_UP;
+      const gchar *offset[] = { "display-message", "-p", "#{scroll_position}", NULL };
+      const gchar *active[] = { "display-message", "-p",
+        "#{selection_native}:#{selection_active}:#{selection_present}", NULL };
+      const gchar *anchor[] = { "display-message", "-p", rectangle
+        ? "#{selection_end_x}:#{selection_end_y}" : "#{selection_start_x}:#{selection_start_y}", NULL };
+      const gchar *buffer[] = { "set-buffer", "unchanged buffer", NULL };
+      g_free (selection_tmux_run (binary, socket, buffer));
+      if (down)
+        {
+          const gchar *up[] = { "copy-mode", ";", "send-keys", "-X", "-N", "20", "scroll-up", NULL };
+          g_free (selection_tmux_run (binary, socket, up));
+          settle ();
+        }
+
+      gdouble from_x = rectangle ? 14.1 : 6.1, from_y = rectangle ? 3.5 : 2.5;
+      gdouble to_x = rectangle ? 6.1 : 14.1, to_y = rectangle ? 2.5 : 3.5;
+      mouse_event_at (fixture, GDK_BUTTON_PRESS, 1, modifiers, from_x, from_y);
+      mouse_event_at (fixture, GDK_MOTION_NOTIFY, 1, held, to_x, to_y);
+      g_autofree gchar *selected = vte_terminal_get_text_selected (fixture->terminal, VTE_FORMAT_TEXT);
+      g_assert_nonnull (selected);
+      g_assert_cmpstr (selected, !=, "");
+
+      g_autofree gchar *before = selection_tmux_run (binary, socket, offset);
+      g_autofree gchar *fixed = NULL;
+      for (guint i = 0; i < 2; i++)
+        {
+          /* Scroll events need not carry the pointer button mask. The widget
+           * already received the press and has not received its release. */
+          mouse_event_at (fixture, GDK_SCROLL, direction, i == 0 ? modifiers : held, to_x, to_y);
+          settle ();
+          g_autofree gchar *where = selection_tmux_run (binary, socket, offset);
+          glong delta = g_ascii_strtoll (where, NULL, 10) - g_ascii_strtoll (before, NULL, 10);
+          g_assert_cmpint (down ? -delta : delta, >, 0);
+          g_free (before);
+          before = g_steal_pointer (&where);
+          g_autofree gchar *state = selection_tmux_run (binary, socket, active);
+          g_assert_cmpstr (g_strstrip (state), ==, "1:1:1");
+          if (fixed == NULL)
+            fixed = selection_tmux_run (binary, socket, anchor);
+        }
+
+      const gchar *ends[] = { "display-message", "-p",
+        "#{selection_start_y}:#{selection_end_y}", NULL };
+      mouse_event_at (fixture, GDK_MOTION_NOTIFY, 1, held, to_x + 1, to_y);
+      settle ();
+      g_autofree gchar *before_motion = selection_tmux_run (binary, socket, ends);
+      mouse_event_at (fixture, GDK_MOTION_NOTIFY, 1, held, to_x + 2, to_y + 1);
+      settle ();
+      g_autofree gchar *after_motion = selection_tmux_run (binary, socket, ends);
+      g_assert_cmpstr (after_motion, !=, before_motion);
+      mouse_event_at (fixture, GDK_BUTTON_RELEASE, 1, held, to_x + 2, to_y + 1);
+      settle ();
+      g_autofree gchar *state = selection_tmux_run (binary, socket, active);
+      g_assert_cmpstr (g_strstrip (state), ==, "1:0:1");
+      g_autofree gchar *retained = selection_tmux_run (binary, socket, anchor);
+      g_assert_cmpstr (retained, ==, fixed);
+      mouse_event_at (fixture, GDK_BUTTON_PRESS, 1, 0, 3.1, 2.5);
+      mouse_event_at (fixture, GDK_BUTTON_RELEASE, 1, GDK_BUTTON1_MASK, 3.1, 2.5);
+      g_autofree gchar *cleared = selection_tmux_run (binary, socket, active);
+      g_assert_cmpstr (g_strstrip (cleared), ==, "0:0:0");
+      const gchar *show[] = { "show-buffer", NULL };
+      g_autofree gchar *uncopied = selection_tmux_run (binary, socket, show);
+      g_assert_cmpstr (uncopied, ==, "unchanged buffer");
+      g_autofree gchar *text = gtk_clipboard_wait_for_text (clipboard);
+      g_assert_cmpstr (text, ==, "unchanged clipboard");
+      g_autofree gchar *pane_input = NULL;
+      g_assert_true (g_file_get_contents (input_file, &pane_input, NULL, NULL));
+      g_assert_cmpstr (pane_input, ==, "");
     }
   for (guint selection = 0; mode == 4 && selection < G_N_ELEMENTS (clicks) + 2; selection++)
     {
@@ -988,6 +1064,10 @@ main (int argc, char **argv)
   g_test_add ("/mouse/tmux-bottom-edge-drag-autoscroll", Fixture, GUINT_TO_POINTER (6), setup, selection_through_tmux, teardown);
   g_test_add ("/mouse/tmux-box-edge-drag-autoscroll", Fixture, GUINT_TO_POINTER (7), setup, selection_through_tmux, teardown);
   g_test_add ("/mouse/tmux-box-bottom-edge-drag-autoscroll", Fixture, GUINT_TO_POINTER (8), setup, selection_through_tmux, teardown);
+  g_test_add ("/mouse/tmux-drag-scroll-up", Fixture, GUINT_TO_POINTER (9), setup, selection_through_tmux, teardown);
+  g_test_add ("/mouse/tmux-drag-scroll-down", Fixture, GUINT_TO_POINTER (10), setup, selection_through_tmux, teardown);
+  g_test_add ("/mouse/tmux-box-drag-scroll-up", Fixture, GUINT_TO_POINTER (11), setup, selection_through_tmux, teardown);
+  g_test_add ("/mouse/tmux-box-drag-scroll-down", Fixture, GUINT_TO_POINTER (12), setup, selection_through_tmux, teardown);
   g_test_add ("/mouse/native-edge-drag-autoscroll", Fixture, NULL, setup, native_edge_autoscroll, teardown);
   g_test_add ("/mouse/native-bottom-edge-drag-autoscroll", Fixture, GUINT_TO_POINTER (1), setup, native_edge_autoscroll, teardown);
   g_test_add ("/mouse/native-top-edge-without-history", Fixture, NULL, setup, native_edge_selection_without_history, teardown);

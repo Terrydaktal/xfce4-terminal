@@ -286,7 +286,8 @@ terminal_tmux_transfer_selection (pid_t client_pid, glong sx, glong sy,
     return NULL;
   output = query_clients (executable, socket,
     "#{client_pid} #{client_name} #{pane_id} #{mouse_any_flag} "
-    "#{?#{==:#{pane_mode},copy-mode},1,0} #{pane_left} #{pane_top} #{pane_width} #{pane_height} "
+    "#{pane_in_mode} #{?#{==:#{pane_mode},copy-mode},1,0} "
+    "#{pane_left} #{pane_top} #{pane_width} #{pane_height} "
     "#{?window_offset_x,#{window_offset_x},0} #{?window_offset_y,#{window_offset_y},0} "
     "#{?#{==:#{status-position},top},#{status},0}");
   if (output == NULL)
@@ -295,12 +296,12 @@ terminal_tmux_transfer_selection (pid_t client_pid, glong sx, glong sy,
   for (guint i = 0; lines[i] != NULL; i++)
     {
       long client;
-      guint mouse, copy, left, top, width, height, ox, oy, status;
+      guint mouse, in_mode, copy, left, top, width, height, ox, oy, status;
       gchar target[4096], pane[32], extra;
-      if (sscanf (lines[i], "%ld %4095s %31s %u %u %u %u %u %u %u %u %u %c",
-                  &client, target, pane, &mouse, &copy, &left, &top, &width, &height,
-                  &ox, &oy, &status, &extra) != 12 || client != client_pid
-          || (mouse != 0 && copy == 0) || pane[0] != '%')
+      if (sscanf (lines[i], "%ld %4095s %31s %u %u %u %u %u %u %u %u %u %u %c",
+                  &client, target, pane, &mouse, &in_mode, &copy, &left, &top, &width, &height,
+                  &ox, &oy, &status, &extra) != 13 || client != client_pid
+          || ((mouse != 0 || in_mode != 0) && copy == 0) || pane[0] != '%')
         continue;
       glong x0 = sx - (glong) left + ox, x1 = ex - (glong) left + ox;
       glong y0 = sy - (glong) top + oy - status, y1 = ey - (glong) top + oy - status;
@@ -317,11 +318,14 @@ terminal_tmux_transfer_selection (pid_t client_pid, glong sx, glong sy,
       const gchar *argv[] = { executable, "-N", "-S", socket,
         "copy-mode", "-t", pane, ";", "send-keys", "-c", target, "-t", pane, "-X",
         "select-range", rectangle || drag ? flags : "--", start_x, start_y, end_x, end_y,
-        ";", "display-message", "-p", "-t", pane,
-        drag ? "#{selection_native}:#{selection_active}" : "#{selection_native}", NULL };
+        ";", "if-shell", "-F", "-t", pane,
+        drag ? "#{&&:#{selection_native},#{selection_active}}" : "#{selection_native}",
+        drag ? "display-message -p '1:1'" : "display-message -p 1",
+        drag && copy == 0 ? "copy-mode -q" : NULL, NULL };
       g_autofree gchar *result = query_command (argv);
       /* An older server silently ignores unknown copy commands. Require an
-       * explicit acknowledgement before giving up the native highlight. */
+       * acknowledgement and undo a failed drag's copy-mode entry in the
+       * same command queue, before drawing over the native highlight. */
       if (result != NULL && strcmp (g_strstrip (result), drag ? "1:1" : "1") == 0)
         return g_strdup (pane);
       return NULL;

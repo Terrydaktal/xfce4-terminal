@@ -3005,6 +3005,32 @@ terminal_widget_start_edge_scroll (TerminalWidget *widget, GdkEvent *motion, gin
     widget->selection_edge_timer = g_timeout_add (50, terminal_widget_edge_scroll, widget);
   return TRUE;
 }
+
+static gboolean
+terminal_widget_delegate_tmux_drag (TerminalWidget *widget, pid_t client,
+                                   glong sx, glong sy, glong ex, glong ey,
+                                   gboolean rectangle, gboolean beginning, gboolean reverse)
+{
+  gchar *pane;
+
+  if (widget->tmux_selection_drag_failed)
+    return FALSE;
+  pane = terminal_tmux_begin_selection_drag (client, sx, sy, ex, ey, rectangle, beginning, reverse);
+  if (pane == NULL)
+    {
+      widget->tmux_selection_drag_failed = TRUE;
+      return FALSE;
+    }
+
+  g_free (widget->tmux_selection_pane);
+  widget->tmux_selection_pane = pane;
+  widget->tmux_selection_client = client;
+  terminal_widget_stop_edge_scroll (widget);
+  /* Keep the physical button held so subsequent motion and release reach tmux. */
+  vte_terminal_delegate_selection_drag (VTE_TERMINAL (widget));
+  widget->mouse_selection = TERMINAL_MOUSE_SELECTION_APPLICATION;
+  return TRUE;
+}
 #endif
 
 
@@ -3015,9 +3041,41 @@ terminal_widget_scroll_event (GtkWidget *widget, GdkEventScroll *event)
   TerminalWidget *terminal_widget = TERMINAL_WIDGET (widget);
   VteTerminal *terminal = VTE_TERMINAL (widget);
   glong sx, sy, ex, ey;
-  gboolean rectangle;
-  if ((event->state & gtk_accelerator_get_default_mod_mask ()) == 0
-      && event->direction != GDK_SCROLL_LEFT && event->direction != GDK_SCROLL_RIGHT
+  gboolean rectangle, beginning, reverse;
+  guint modifiers = event->state & gtk_accelerator_get_default_mod_mask ();
+  gboolean vertical = event->direction == GDK_SCROLL_UP || event->direction == GDK_SCROLL_DOWN
+    || (event->direction == GDK_SCROLL_SMOOTH && event->delta_y != 0);
+
+  if (vertical && ((event->state & GDK_BUTTON1_MASK)
+                   || terminal_widget->mouse_selection != TERMINAL_MOUSE_SELECTION_DEFAULT)
+      && (modifiers == 0 || modifiers == GDK_CONTROL_MASK))
+    {
+      if (terminal_widget->mouse_selection != TERMINAL_MOUSE_SELECTION_APPLICATION
+          && vte_terminal_get_selection_drag_bounds (terminal, &sx, &sy, &ex, &ey,
+                                                     &rectangle, &beginning, &reverse)
+          && (modifiers == 0 || rectangle))
+        {
+          VtePty *pty = vte_terminal_get_pty (terminal);
+          pid_t client = pty != NULL ? tcgetpgrp (vte_pty_get_fd (pty)) : -1;
+          if (client > 0 && terminal_widget_process_application (client) == TERMINAL_FOREGROUND_TMUX
+              && !terminal_widget_delegate_tmux_drag (terminal_widget, client,
+                                                       sx, sy, ex, ey, rectangle, beginning, reverse))
+            return TRUE; /* A redraw would dislodge the untransferred selection. */
+        }
+      if (modifiers == GDK_CONTROL_MASK
+          && terminal_widget->mouse_selection == TERMINAL_MOUSE_SELECTION_APPLICATION
+          && terminal_widget->tmux_selection_pane != NULL)
+        {
+          /* Ctrl started a box drag; send its wheel events as unmodified scrolling. */
+          GdkEvent *forwarded = gdk_event_copy ((GdkEvent *) event);
+          forwarded->scroll.state &= ~GDK_CONTROL_MASK;
+          gboolean handled = GTK_WIDGET_CLASS (terminal_widget_parent_class)->scroll_event (widget, &forwarded->scroll);
+          gdk_event_free (forwarded);
+          return handled;
+        }
+    }
+
+  if (vertical && modifiers == 0
       && vte_terminal_get_selection_bounds (terminal, &sx, &sy, &ex, &ey, &rectangle))
     {
       VtePty *pty = vte_terminal_get_pty (terminal);
@@ -3141,22 +3199,8 @@ terminal_widget_motion_notify_event (GtkWidget *widget,
           VtePty *pty = vte_terminal_get_pty (terminal);
           pid_t client = pty != NULL ? tcgetpgrp (vte_pty_get_fd (pty)) : -1;
           if (client > 0 && terminal_widget_process_application (client) == TERMINAL_FOREGROUND_TMUX)
-            {
-              gchar *pane = terminal_widget->tmux_selection_drag_failed ? NULL
-                : terminal_tmux_begin_selection_drag (client, sx, sy, ex, ey, rectangle, beginning, reverse);
-              if (pane != NULL)
-                {
-                  g_free (terminal_widget->tmux_selection_pane);
-                  terminal_widget->tmux_selection_pane = pane;
-                  terminal_widget->tmux_selection_client = client;
-                  /* Keep the held button, but route subsequent motion/release
-                   * to the server that now owns the exact selection anchor. */
-                  vte_terminal_delegate_selection_drag (terminal);
-                  terminal_widget->mouse_selection = TERMINAL_MOUSE_SELECTION_APPLICATION;
-                }
-              else
-                terminal_widget->tmux_selection_drag_failed = TRUE;
-            }
+            terminal_widget_delegate_tmux_drag (terminal_widget, client,
+                                                sx, sy, ex, ey, rectangle, beginning, reverse);
           else if (event->y >= padding.top && event->y < bottom)
             edge_scrolling = terminal_widget_start_edge_scroll (terminal_widget, forwarded, edge);
         }

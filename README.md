@@ -391,6 +391,10 @@ This also preserves Ctrl-drag box orientation. Release only finishes the
 highlight: it does not copy or jump to the bottom. Horizontal selection on an
 edge row alone does not start autoscrolling.
 
+Turning the wheel while holding a native drag hands it to tmux before the
+viewport moves. You can keep scrolling and extending the same selection,
+including a Ctrl-drag box.
+
 General > Clipboard has a "Prefer text selection when applications capture the
 mouse" option (`misc-prefer-mouse-selection`, disabled by default). When enabled,
 ordinary left dragging makes a terminal selection that can be copied with the
