@@ -25,10 +25,10 @@ terminal_tmux_retain_selection (pid_t client_pid, glong sx, glong sy,
 gchar *
 terminal_tmux_begin_selection_drag (pid_t client_pid, glong sx, glong sy,
                                    glong ex, glong ey, gboolean rectangle,
-                                   gboolean beginning, gboolean reverse);
+                                   gboolean beginning, gboolean reverse, gchar **legacy_mouse);
 
 /* Clear only the native selection previously transferred to this pane. */
 void
-terminal_tmux_clear_native_selection (pid_t client_pid, const gchar *pane);
+terminal_tmux_clear_native_selection (pid_t client_pid, const gchar *pane, gboolean legacy);
 
 #endif

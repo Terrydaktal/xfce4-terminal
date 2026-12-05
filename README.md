@@ -393,7 +393,10 @@ edge row alone does not start autoscrolling.
 
 Turning the wheel while holding a native drag hands it to tmux before the
 viewport moves. You can keep scrolling and extending the same selection,
-including a Ctrl-drag box.
+including a Ctrl-drag box. On an older fork server with only the released-range
+command, XFCE starts a regular tmux drag at the selected corners. This requires
+the fork's selection-only mouse bindings: if release would copy or the bindings
+are unrecognized, XFCE keeps the local highlight instead of replaying a click.
 
 General > Clipboard has a "Prefer text selection when applications capture the
 mouse" option (`misc-prefer-mouse-selection`, disabled by default). When enabled,

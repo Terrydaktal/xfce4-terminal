@@ -271,10 +271,36 @@ terminal_tmux_copy_selection (pid_t client_pid)
 #endif
 }
 
+#ifdef __linux__
+/* Replaying a normal drag is safe only with selection-only bindings. In
+ * particular, stock tmux copies and closes copy mode on button release. */
+static gboolean
+legacy_drag_bindings (const gchar *executable, const gchar *socket, gboolean rectangle,
+                      const gchar *table)
+{
+  const gchar *argv[] = { executable, "-N", "-S", socket, "list-keys", "-T", table,
+                          "-F", "#{key_string}:#{key_command}", NULL };
+  g_autofree gchar *result = query_command (argv);
+  if (result == NULL)
+    return FALSE;
+  g_auto (GStrv) keys = g_strsplit (result, "\n", -1);
+  return g_strv_contains ((const gchar *const *) keys, rectangle
+      ? "C-MouseDown1Pane:send-keys -X clear-selection"
+      : "MouseDown1Pane:send-keys -X rectangle-off \\; send-keys -X clear-selection")
+    && g_strv_contains ((const gchar *const *) keys, rectangle
+      ? "C-MouseDrag1Pane:send-keys -X rectangle-on \\; send-keys -X begin-selection"
+      : "MouseDrag1Pane:send-keys -X rectangle-off \\; send-keys -X begin-selection")
+    && g_strv_contains ((const gchar *const *) keys, "MouseDragEnd1Pane:send-keys -X stop-selection")
+    && (!rectangle || g_strv_contains ((const gchar *const *) keys,
+                                       "C-MouseDragEnd1Pane:send-keys -X stop-selection"));
+}
+#endif
+
 static gchar *
 terminal_tmux_transfer_selection (pid_t client_pid, glong sx, glong sy,
                                  glong ex, glong ey, gboolean rectangle,
-                                 gboolean drag, gboolean beginning, gboolean reverse)
+                                 gboolean drag, gboolean beginning, gboolean reverse,
+                                 gchar **legacy_mouse)
 {
 #ifdef __linux__
   g_autofree gchar *socket = client_socket (client_pid);
@@ -289,18 +315,19 @@ terminal_tmux_transfer_selection (pid_t client_pid, glong sx, glong sy,
     "#{pane_in_mode} #{?#{==:#{pane_mode},copy-mode},1,0} "
     "#{pane_left} #{pane_top} #{pane_width} #{pane_height} "
     "#{?window_offset_x,#{window_offset_x},0} #{?window_offset_y,#{window_offset_y},0} "
-    "#{?#{==:#{status-position},top},#{status},0}");
+    "#{?#{==:#{status-position},top},#{status},0} #{mode-keys} "
+    "#{?#{&&:#{mouse},#{==:#{client_key_table},root}},1,0}");
   if (output == NULL)
     return NULL;
   lines = g_strsplit (output, "\n", -1);
   for (guint i = 0; lines[i] != NULL; i++)
     {
       long client;
-      guint mouse, in_mode, copy, left, top, width, height, ox, oy, status;
-      gchar target[4096], pane[32], extra;
-      if (sscanf (lines[i], "%ld %4095s %31s %u %u %u %u %u %u %u %u %u %u %c",
+      guint mouse, in_mode, copy, left, top, width, height, ox, oy, status, ordinary_mouse;
+      gchar target[4096], pane[32], keys[16], extra;
+      if (sscanf (lines[i], "%ld %4095s %31s %u %u %u %u %u %u %u %u %u %u %15s %u %c",
                   &client, target, pane, &mouse, &in_mode, &copy, &left, &top, &width, &height,
-                  &ox, &oy, &status, &extra) != 13 || client != client_pid
+                  &ox, &oy, &status, keys, &ordinary_mouse, &extra) != 15 || client != client_pid
           || ((mouse != 0 || in_mode != 0) && copy == 0) || pane[0] != '%')
         continue;
       glong x0 = sx - (glong) left + ox, x1 = ex - (glong) left + ox;
@@ -328,11 +355,39 @@ terminal_tmux_transfer_selection (pid_t client_pid, glong sx, glong sy,
        * same command queue, before drawing over the native highlight. */
       if (result != NULL && strcmp (g_strstrip (result), drag ? "1:1" : "1") == 0)
         return g_strdup (pane);
+      if (legacy_mouse != NULL && result != NULL && *result == '\0' && ordinary_mouse
+          && width > 0 && height > 0
+          && legacy_drag_bindings (executable, socket, rectangle,
+                                   strcmp (keys, "vi") == 0 ? "copy-mode-vi" : "copy-mode"))
+        {
+          /* Acknowledge the old range command before emitting any ordinary
+           * mouse events. Never replay them at a shell or a mouse-aware app. */
+          const gchar *prepare[] = { executable, "-N", "-S", socket,
+            "copy-mode", "-t", pane, ";", "send-keys", "-c", target, "-t", pane, "-X",
+            "select-range", rectangle ? "-r" : "--", start_x, start_y, end_x, end_y,
+            ";", "if-shell", "-F", "-t", pane, "#{selection_native}",
+            "display-message -p legacy", copy == 0 ? "copy-mode -q" : NULL, NULL };
+          g_autofree gchar *ready = query_command (prepare);
+          if (ready != NULL && strcmp (g_strstrip (ready), "legacy") == 0)
+            {
+              /* SGR reports address cells, not half-open range boundaries. */
+              glong last_x = y1 == height ? width - 1 : MIN (x1 - rectangle, (glong) width - 1);
+              glong first_x = MIN (x0, (glong) width - 1);
+              glong start = (reverse ? last_x : first_x) + left - ox + 1;
+              glong end = (reverse ? first_x : last_x) + left - ox + 1;
+              glong top_row = sy + 1, bottom_row = ey + (y1 != height);
+              guint button = rectangle ? 16 : 0;
+              *legacy_mouse = g_strdup_printf ("\033[<%u;%ld;%ldM\033[<%u;%ld;%ldM",
+                button, beginning ? end : start, beginning ? bottom_row : top_row,
+                button + 32, beginning ? start : end, beginning ? top_row : bottom_row);
+              return g_strdup (pane);
+            }
+        }
       return NULL;
     }
 #else
   (void) client_pid; (void) sx; (void) sy; (void) ex; (void) ey; (void) rectangle;
-  (void) drag; (void) beginning; (void) reverse;
+  (void) drag; (void) beginning; (void) reverse; (void) legacy_mouse;
 #endif
   return NULL;
 }
@@ -341,25 +396,27 @@ gchar *
 terminal_tmux_retain_selection (pid_t client_pid, glong sx, glong sy,
                                glong ex, glong ey, gboolean rectangle)
 {
-  return terminal_tmux_transfer_selection (client_pid, sx, sy, ex, ey, rectangle, FALSE, FALSE, FALSE);
+  return terminal_tmux_transfer_selection (client_pid, sx, sy, ex, ey, rectangle, FALSE, FALSE, FALSE, NULL);
 }
 
 gchar *
 terminal_tmux_begin_selection_drag (pid_t client_pid, glong sx, glong sy,
                                    glong ex, glong ey, gboolean rectangle,
-                                   gboolean beginning, gboolean reverse)
+                                   gboolean beginning, gboolean reverse, gchar **legacy_mouse)
 {
-  return terminal_tmux_transfer_selection (client_pid, sx, sy, ex, ey, rectangle, TRUE, beginning, reverse);
+  *legacy_mouse = NULL;
+  return terminal_tmux_transfer_selection (client_pid, sx, sy, ex, ey, rectangle, TRUE, beginning, reverse, legacy_mouse);
 }
 
 void
-terminal_tmux_clear_native_selection (pid_t client_pid, const gchar *pane)
+terminal_tmux_clear_native_selection (pid_t client_pid, const gchar *pane, gboolean legacy)
 {
 #ifdef __linux__
   g_autofree gchar *socket = client_socket (client_pid);
   g_autofree gchar *executable = g_strdup_printf ("/proc/%d/exe", (gint) client_pid);
   g_autofree gchar *condition = g_strdup_printf (
-    "#{&&:#{==:#{pane_id},%s},#{selection_native}}", pane);
+    "#{&&:#{==:#{pane_id},%s},%s}", pane,
+    legacy ? "#{&&:#{selection_present},#{==:#{selection_active},0}}" : "#{selection_native}");
   if (socket == NULL)
     return;
   g_autofree gchar *command = g_strdup_printf ("send-keys -t %s -X clear-selection", pane);
@@ -367,6 +424,6 @@ terminal_tmux_clear_native_selection (pid_t client_pid, const gchar *pane)
     condition, command, NULL };
   g_autofree gchar *result = query_command (argv);
 #else
-  (void) client_pid; (void) pane;
+  (void) client_pid; (void) pane; (void) legacy;
 #endif
 }

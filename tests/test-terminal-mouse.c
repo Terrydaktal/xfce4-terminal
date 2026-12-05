@@ -447,8 +447,10 @@ static void
 selection_through_tmux (Fixture *fixture, gconstpointer data)
 {
   guint mode = GPOINTER_TO_UINT (data);
-  g_autofree gchar *binary = g_getenv ("TEST_TMUX") != NULL
-                            ? g_strdup (g_getenv ("TEST_TMUX")) : g_find_program_in_path ("tmux");
+  gboolean legacy = mode >= 13;
+  const gchar *test_binary = g_getenv (legacy ? "TEST_TMUX_LEGACY" : "TEST_TMUX");
+  g_autofree gchar *binary = test_binary != NULL ? g_strdup (test_binary)
+                            : legacy ? NULL : g_find_program_in_path ("tmux");
   g_autofree gchar *directory = g_dir_make_tmp ("xfce-tmux-selection-XXXXXX", NULL);
   g_autofree gchar *socket = g_build_filename (directory, "server.sock", NULL);
   g_autofree gchar *config = g_build_filename (directory, "tmux.conf", NULL);
@@ -472,7 +474,7 @@ selection_through_tmux (Fixture *fixture, gconstpointer data)
 
   if (binary == NULL)
     {
-      g_test_skip ("tmux is unavailable");
+      g_test_skip (legacy ? "TEST_TMUX_LEGACY is not set" : "tmux is unavailable");
       remove_test_directory (directory);
       return;
     }
@@ -513,10 +515,19 @@ selection_through_tmux (Fixture *fixture, gconstpointer data)
       g_string_append (history, payload);
       g_assert_true (g_file_set_contents (output_file, history->str, history->len, NULL));
     }
-  g_assert_true (g_file_set_contents (config,
+  const gchar *base_config =
     "set -g status off\nset -g mouse on\nset -s set-clipboard off\n"
     "set -as terminal-features ',xterm*:hyperlinks'\n"
-    "set -s exit-unattached on\nset -g destroy-unattached on\n", -1, NULL));
+    "set -s exit-unattached on\nset -g destroy-unattached on\n";
+  g_autofree gchar *settings = g_strconcat (base_config, legacy && mode != 17
+    ? "bind -T copy-mode MouseDown1Pane { send -X rectangle-off; send -X clear-selection }\n"
+      "bind -T copy-mode MouseDrag1Pane { send -X rectangle-off; send -X begin-selection }\n"
+      "bind -T copy-mode C-MouseDown1Pane { send -X clear-selection }\n"
+      "bind -T copy-mode C-MouseDrag1Pane { send -X rectangle-on; send -X begin-selection }\n"
+      "bind -T copy-mode MouseDragEnd1Pane { send -X stop-selection }\n"
+      "bind -T copy-mode C-MouseDragEnd1Pane { send -X stop-selection }\n"
+    : "", NULL);
+  g_assert_true (g_file_set_contents (config, settings, -1, NULL));
   client = fork ();
   g_assert_cmpint (client, >=, 0);
   if (client == 0)
@@ -635,15 +646,15 @@ selection_through_tmux (Fixture *fixture, gconstpointer data)
     }
   if (mode >= 9)
     {
-      gboolean down = mode == 10 || mode == 12;
-      gboolean rectangle = mode == 11 || mode == 12;
+      gboolean down = mode == 10 || mode == 12 || mode == 14 || mode == 16;
+      gboolean rectangle = mode == 11 || mode == 12 || mode == 15 || mode == 16;
       guint modifiers = rectangle ? GDK_CONTROL_MASK : 0;
       guint held = modifiers | GDK_BUTTON1_MASK;
       guint direction = down ? GDK_SCROLL_DOWN : GDK_SCROLL_UP;
       const gchar *offset[] = { "display-message", "-p", "#{scroll_position}", NULL };
       const gchar *active[] = { "display-message", "-p",
         "#{selection_native}:#{selection_active}:#{selection_present}", NULL };
-      const gchar *anchor[] = { "display-message", "-p", rectangle
+      const gchar *anchor[] = { "display-message", "-p", rectangle && !legacy
         ? "#{selection_end_x}:#{selection_end_y}" : "#{selection_start_x}:#{selection_start_y}", NULL };
       const gchar *buffer[] = { "set-buffer", "unchanged buffer", NULL };
       g_free (selection_tmux_run (binary, socket, buffer));
@@ -671,12 +682,18 @@ selection_through_tmux (Fixture *fixture, gconstpointer data)
           mouse_event_at (fixture, GDK_SCROLL, direction, i == 0 ? modifiers : held, to_x, to_y);
           settle ();
           g_autofree gchar *where = selection_tmux_run (binary, socket, offset);
+          if (mode == 17)
+            {
+              g_assert_cmpstr (where, ==, before);
+              assert_selection (fixture, selected);
+              continue;
+            }
           glong delta = g_ascii_strtoll (where, NULL, 10) - g_ascii_strtoll (before, NULL, 10);
           g_assert_cmpint (down ? -delta : delta, >, 0);
           g_free (before);
           before = g_steal_pointer (&where);
           g_autofree gchar *state = selection_tmux_run (binary, socket, active);
-          g_assert_cmpstr (g_strstrip (state), ==, "1:1:1");
+          g_assert_cmpstr (g_strstrip (state), ==, legacy ? "0:1:1" : "1:1:1");
           if (fixed == NULL)
             fixed = selection_tmux_run (binary, socket, anchor);
         }
@@ -688,18 +705,26 @@ selection_through_tmux (Fixture *fixture, gconstpointer data)
       g_autofree gchar *before_motion = selection_tmux_run (binary, socket, ends);
       mouse_event_at (fixture, GDK_MOTION_NOTIFY, 1, held, to_x + 2, to_y + 1);
       settle ();
-      g_autofree gchar *after_motion = selection_tmux_run (binary, socket, ends);
-      g_assert_cmpstr (after_motion, !=, before_motion);
+      if (mode != 17)
+        {
+          g_autofree gchar *after_motion = selection_tmux_run (binary, socket, ends);
+          g_assert_cmpstr (after_motion, !=, before_motion);
+        }
       mouse_event_at (fixture, GDK_BUTTON_RELEASE, 1, held, to_x + 2, to_y + 1);
       settle ();
-      g_autofree gchar *state = selection_tmux_run (binary, socket, active);
-      g_assert_cmpstr (g_strstrip (state), ==, "1:0:1");
-      g_autofree gchar *retained = selection_tmux_run (binary, socket, anchor);
-      g_assert_cmpstr (retained, ==, fixed);
-      mouse_event_at (fixture, GDK_BUTTON_PRESS, 1, 0, 3.1, 2.5);
-      mouse_event_at (fixture, GDK_BUTTON_RELEASE, 1, GDK_BUTTON1_MASK, 3.1, 2.5);
-      g_autofree gchar *cleared = selection_tmux_run (binary, socket, active);
-      g_assert_cmpstr (g_strstrip (cleared), ==, "0:0:0");
+      if (mode == 17)
+        g_assert_true (vte_terminal_get_has_selection (fixture->terminal));
+      else
+        {
+          g_autofree gchar *state = selection_tmux_run (binary, socket, active);
+          g_assert_cmpstr (g_strstrip (state), ==, legacy ? "0:0:1" : "1:0:1");
+          g_autofree gchar *retained = selection_tmux_run (binary, socket, anchor);
+          g_assert_cmpstr (retained, ==, fixed);
+          mouse_event_at (fixture, GDK_BUTTON_PRESS, 1, 0, 3.1, 2.5);
+          mouse_event_at (fixture, GDK_BUTTON_RELEASE, 1, GDK_BUTTON1_MASK, 3.1, 2.5);
+          g_autofree gchar *cleared = selection_tmux_run (binary, socket, active);
+          g_assert_cmpstr (g_strstrip (cleared), ==, "0:0:0");
+        }
       const gchar *show[] = { "show-buffer", NULL };
       g_autofree gchar *uncopied = selection_tmux_run (binary, socket, show);
       g_assert_cmpstr (uncopied, ==, "unchanged buffer");
@@ -1068,6 +1093,11 @@ main (int argc, char **argv)
   g_test_add ("/mouse/tmux-drag-scroll-down", Fixture, GUINT_TO_POINTER (10), setup, selection_through_tmux, teardown);
   g_test_add ("/mouse/tmux-box-drag-scroll-up", Fixture, GUINT_TO_POINTER (11), setup, selection_through_tmux, teardown);
   g_test_add ("/mouse/tmux-box-drag-scroll-down", Fixture, GUINT_TO_POINTER (12), setup, selection_through_tmux, teardown);
+  g_test_add ("/mouse/tmux-drag-scroll-legacy-server", Fixture, GUINT_TO_POINTER (13), setup, selection_through_tmux, teardown);
+  g_test_add ("/mouse/tmux-drag-scroll-down-legacy", Fixture, GUINT_TO_POINTER (14), setup, selection_through_tmux, teardown);
+  g_test_add ("/mouse/tmux-box-drag-scroll-up-legacy", Fixture, GUINT_TO_POINTER (15), setup, selection_through_tmux, teardown);
+  g_test_add ("/mouse/tmux-box-drag-scroll-down-legacy", Fixture, GUINT_TO_POINTER (16), setup, selection_through_tmux, teardown);
+  g_test_add ("/mouse/tmux-drag-no-replay-with-copy-binding", Fixture, GUINT_TO_POINTER (17), setup, selection_through_tmux, teardown);
   g_test_add ("/mouse/native-edge-drag-autoscroll", Fixture, NULL, setup, native_edge_autoscroll, teardown);
   g_test_add ("/mouse/native-bottom-edge-drag-autoscroll", Fixture, GUINT_TO_POINTER (1), setup, native_edge_autoscroll, teardown);
   g_test_add ("/mouse/native-top-edge-without-history", Fixture, NULL, setup, native_edge_selection_without_history, teardown);

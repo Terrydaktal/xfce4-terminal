@@ -288,6 +288,7 @@ struct _TerminalWidget
   gchar *tmux_selection_pane;
   pid_t tmux_selection_client;
   gboolean tmux_selection_drag_failed;
+  gboolean tmux_selection_legacy;
   gdouble selection_press_y;
   guint selection_edge_timer;
   gint selection_edge_direction;
@@ -3012,10 +3013,11 @@ terminal_widget_delegate_tmux_drag (TerminalWidget *widget, pid_t client,
                                    gboolean rectangle, gboolean beginning, gboolean reverse)
 {
   gchar *pane;
+  g_autofree gchar *legacy_mouse = NULL;
 
   if (widget->tmux_selection_drag_failed)
     return FALSE;
-  pane = terminal_tmux_begin_selection_drag (client, sx, sy, ex, ey, rectangle, beginning, reverse);
+  pane = terminal_tmux_begin_selection_drag (client, sx, sy, ex, ey, rectangle, beginning, reverse, &legacy_mouse);
   if (pane == NULL)
     {
       widget->tmux_selection_drag_failed = TRUE;
@@ -3025,10 +3027,19 @@ terminal_widget_delegate_tmux_drag (TerminalWidget *widget, pid_t client,
   g_free (widget->tmux_selection_pane);
   widget->tmux_selection_pane = pane;
   widget->tmux_selection_client = client;
+  widget->tmux_selection_legacy = legacy_mouse != NULL;
   terminal_widget_stop_edge_scroll (widget);
   /* Keep the physical button held so subsequent motion and release reach tmux. */
   vte_terminal_delegate_selection_drag (VTE_TERMINAL (widget));
   widget->mouse_selection = TERMINAL_MOUSE_SELECTION_APPLICATION;
+  if (legacy_mouse != NULL)
+    {
+      /* Seed the old server's normal drag once; subsequent wheel, motion
+       * and release are the real VTE reports, with no further queries. */
+      VtePty *pty = vte_terminal_get_pty (VTE_TERMINAL (widget));
+      if (pty != NULL && tcgetpgrp (vte_pty_get_fd (pty)) == client)
+        vte_terminal_feed_child (VTE_TERMINAL (widget), legacy_mouse, -1);
+    }
   return TRUE;
 }
 #endif
@@ -3088,6 +3099,7 @@ terminal_widget_scroll_event (GtkWidget *widget, GdkEventScroll *event)
               g_free (terminal_widget->tmux_selection_pane);
               terminal_widget->tmux_selection_pane = pane;
               terminal_widget->tmux_selection_client = client;
+              terminal_widget->tmux_selection_legacy = FALSE;
               /* The server now owns history-relative endpoints. Keeping a
                * screen-relative VTE overlay would highlight unrelated text. */
               vte_terminal_unselect_all (terminal);
@@ -3328,7 +3340,8 @@ terminal_widget_button_press_event (GtkWidget *widget,
               if (terminal_widget->tmux_selection_pane != NULL)
                 {
                   terminal_tmux_clear_native_selection (terminal_widget->tmux_selection_client,
-                                                        terminal_widget->tmux_selection_pane);
+                                                        terminal_widget->tmux_selection_pane,
+                                                        terminal_widget->tmux_selection_legacy);
                   g_clear_pointer (&terminal_widget->tmux_selection_pane, g_free);
                 }
               terminal_widget->mouse_selection = TERMINAL_MOUSE_SELECTION_LOCAL;
