@@ -26,6 +26,8 @@ class ForkVersionTests(unittest.TestCase):
             shutil.copyfile(script, self.repo / "scripts" / script.name)
         (self.repo / "FORK-VERSION").write_text("1.2.0-fork0.0.0\n")
         shutil.copyfile(ROOT / ".gitignore", self.repo / ".gitignore")
+        for name in (".gitattributes", "ARCHIVE-COMMIT"):
+            shutil.copyfile(ROOT / name, self.repo / name)
         self.environment = os.environ.copy()
         self.environment.pop("BUILD_COUNTER_FILE", None)
         self.environment.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
@@ -141,6 +143,29 @@ class ForkVersionTests(unittest.TestCase):
         header, result = self.generate(root=exported, check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(header.exists())
+
+    def test_git_archive_keeps_the_exact_revision_without_guessing_the_commit_count(self):
+        commit = self.git("rev-parse", "HEAD").stdout.strip()
+        archive = self.directory / "github-style.tar"
+        self.git("archive", "--output", archive, "HEAD")
+        exported = self.directory / "github-style"
+        exported.mkdir()
+        self.run_command("tar", "-xf", archive, "-C", exported)
+        self.assertFalse((exported / ".git").exists())
+        self.assertEqual((exported / "ARCHIVE-COMMIT").read_text().strip(), commit)
+        for number in range(2):
+            header, _ = self.generate(root=exported)
+            self.assert_version(header, f"1.2.0-fork0.0.archive-{number}")
+            self.assertEqual((header.parent / "SOURCE-COMMIT").read_text().strip(), commit)
+
+        # An archive marker must not hide corrupt or partial snapshot metadata.
+        (exported / "SOURCE-COMMIT").write_text(commit + "\n")
+        _, result = self.generate("invalid", root=exported, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        (exported / "SOURCE-COMMIT").unlink()
+        (exported / "ARCHIVE-COMMIT").write_text("$Format:%H$\n")
+        _, result = self.generate("invalid", root=exported, check=False)
+        self.assertIn("source provenance is missing", result.stderr)
 
     def test_only_explicit_whole_history_bumps_are_accepted(self):
         before = self.git("rev-parse", "HEAD").stdout

@@ -83,9 +83,12 @@ Shell adapters also accept `bump-version.sh history` or
   Unattributable old labels are preserved, not assigned to an unrelated commit.
   `BUILD_COUNTER_FILE` selects a different counter and adjacent state/lock files.
   Do not delete this state if numbering must survive build-directory cleanups.
-- Git-free exports require matching `SOURCE-VERSION`/`SOURCE-COMMIT`, or JSON
-  source provenance, and retain both explicit history counters. Missing or
-  mismatched provenance fails closed.
+- Generated source snapshots record the complete version with
+  `SOURCE-VERSION`/`SOURCE-COMMIT` (or JSON source provenance). GitHub source
+  archives have no commit graph: they use the exact revision substituted into
+  `ARCHIVE-COMMIT` and replace the unavailable commit count with `archive`, for
+  example `1.2.0-fork1.2.archive-0`. Builds still count from zero per revision.
+  Missing, partial or mismatched provenance is rejected.
 
 ## Verification
 

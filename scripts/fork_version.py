@@ -71,22 +71,24 @@ def source(root: Path) -> dict:
     root = root.resolve()
     original, upstream, rebases, rewrites = base_version(root)
     if not (root / ".git").exists():
-        if (root / "SOURCE-VERSION.json").exists():
-            info = json.loads((root / "SOURCE-VERSION.json").read_text())
+        json_file = root / "SOURCE-VERSION.json"
+        version_file = root / "SOURCE-VERSION"
+        commit_file = root / "SOURCE-COMMIT"
+        if json_file.exists():
+            info = json.loads(json_file.read_text())
             info = {
                 key: info[key] for key in ("source_version", "source_commit", "dirty")
             }
-            text_files = [root / name for name in ("SOURCE-VERSION", "SOURCE-COMMIT")]
-            if any(path.exists() for path in text_files):
+            if version_file.exists() or commit_file.exists():
                 if (
-                    text_files[0].read_text().strip() != provenance(info)
-                    or text_files[1].read_text().strip() != info["source_commit"]
+                    version_file.read_text().strip() != provenance(info)
+                    or commit_file.read_text().strip() != info["source_commit"]
                 ):
                     raise ValueError("text and JSON source provenance disagree")
-        else:
-            version = (root / "SOURCE-VERSION").read_text().strip()
+        elif version_file.exists() or commit_file.exists():
+            version = version_file.read_text().strip()
             release, marker, identity = version.rpartition("+g")
-            commit = (root / "SOURCE-COMMIT").read_text().strip()
+            commit = commit_file.read_text().strip()
             if not marker or identity != commit[:12] + (
                 ".dirty" if identity.endswith(".dirty") else ""
             ):
@@ -97,6 +99,19 @@ def source(root: Path) -> dict:
                 source_version=release,
                 source_commit=commit,
                 dirty=identity.endswith(".dirty"),
+            )
+        else:
+            # Git archives carry the exact revision but not its first-parent history.
+            archive = root / "ARCHIVE-COMMIT"
+            commit = archive.read_text().strip() if archive.is_file() else ""
+            if COMMIT.fullmatch(commit) is None:
+                raise ValueError(
+                    "source provenance is missing; use a Git checkout or a source archive"
+                )
+            return dict(
+                source_version=f"{upstream}-fork{rebases}.{rewrites}.archive",
+                source_commit=commit,
+                dirty=False,
             )
         validate_info(info, upstream, rebases, rewrites)
         return info

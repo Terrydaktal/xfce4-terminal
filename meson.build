@@ -229,8 +229,8 @@ xfce_revision_h = custom_target(
   'fork-build-version',
   output: ['xfce-revision.h', 'BUILD-VERSION', 'BUILD-ID', 'SOURCE-VERSION', 'SOURCE-COMMIT'],
   command: [find_program('bash'), files('scripts/generate-build-header.sh'), '@OUTPUT0@'],
-  depend_files: files('xfce-revision.h.in', 'FORK-VERSION', 'FORK-BASE',
-                      'scripts/build-version.sh', 'scripts/source-version.sh'),
+  depend_files: files('xfce-revision.h.in', 'FORK-VERSION', 'FORK-BASE', 'ARCHIVE-COMMIT',
+                      'scripts/build-version.sh', 'scripts/source-version.sh', 'scripts/fork_version.py'),
   build_always_stale: true,
   build_by_default: true,
 )
