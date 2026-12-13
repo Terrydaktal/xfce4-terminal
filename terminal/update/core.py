@@ -284,7 +284,8 @@ class Replacement:
         if self.replacement is None or self.replacement.poll() is not None:
             raise UpdateError("The replacement terminal is unavailable")
         verify_binary(self.replacement.pid, tuple(self.snapshot["pinned"][:2]))
-        return dict(owner=self.owner, records=self.backend.records(self.owner), pid=self.replacement.pid)
+        return dict(owner=self.owner, records=self.backend.records(self.owner), pid=self.replacement.pid,
+                    replacement_window_id=self.window["id"])
 
     def release(self):
         if self.released:
