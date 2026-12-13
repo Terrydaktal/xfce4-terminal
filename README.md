@@ -224,6 +224,11 @@ without that endpoint, changed supervisor components and pinned launchers use
 full replacement. After a cooperative request is sent, failures are reported
 without attempting another disruptive restart.
 
+In a managed Pi Opsec window, **Update Pi** compares the running and installed
+releases inside the guest, not the desktop Pi build. It only restarts Pi in its
+existing guest tmux pane and chat. A session without the cooperative restart
+socket remains disabled, even if a newer guest release is installed.
+
 The terminal owns window/tab/PTY mechanics, not application restart policy. Its
 bundled `terminal/update/terminal-update-helper.py` runs in an independent user
 scope and requests a versioned transaction from `applicationlauncherd` at

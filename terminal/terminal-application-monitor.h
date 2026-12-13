@@ -23,9 +23,6 @@ terminal_application_monitor_refresh (TerminalApplicationMonitor *monitor);
 const gchar *
 terminal_application_monitor_get_label (TerminalApplicationMonitor *monitor);
 
-gchar *
-terminal_application_opsec_viewer_path (GPid pid);
-
 const gchar *
 terminal_application_monitor_get_update_target (TerminalApplicationMonitor *monitor,
                                                 GPid *pid,

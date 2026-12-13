@@ -1223,38 +1223,11 @@ static gboolean
 terminal_widget_opsec_viewer_uses_native_context_menu (TerminalWidget *widget)
 {
 #ifdef __linux__
-  static const gchar prefix[] = "/usr/bin/python3\0-I\0";
   VtePty *pty = vte_terminal_get_pty (VTE_TERMINAL (widget));
   gint fd = pty != NULL ? vte_pty_get_fd (pty) : -1;
   pid_t group = fd >= 0 ? tcgetpgrp (fd) : -1;
-
-  if (group <= 0)
-    return FALSE;
-
-  g_autofree gchar *proc = g_strdup_printf ("/proc/%d/cmdline", (gint) group);
-  g_autofree gchar *cmdline = NULL;
-  gsize size;
-  if (!g_file_get_contents (proc, &cmdline, &size, NULL)
-      || size <= sizeof (prefix) - 1 || cmdline[size - 1] != '\0'
-      || memcmp (cmdline, prefix, sizeof (prefix) - 1) != 0)
-    return FALSE;
-
-  const gchar *script = cmdline + sizeof (prefix) - 1;
-  const gchar *operation = script + strlen (script) + 1;
-  if (operation >= cmdline + size
-      || (strcmp (operation, "pi") != 0 && strcmp (operation, "pi-viewer-attach") != 0))
-    return FALSE;
-
-  /* Match the installed Pi viewer, not an arbitrary SSH command or tab title. */
-  g_autofree gchar *entry = g_build_filename (g_get_home_dir (), ".local", "bin", "opsec-vm", NULL);
-  g_autofree gchar *launcher = g_file_test (entry, G_FILE_TEST_IS_SYMLINK) ? realpath (entry, NULL) : NULL;
-  if (launcher == NULL || !g_str_has_suffix (launcher, "/bin/opsec-vm"))
-    return FALSE;
-
-  g_autofree gchar *bin = g_path_get_dirname (launcher);
-  g_autofree gchar *root = g_path_get_dirname (bin);
-  g_autofree gchar *viewer = g_build_filename (root, "vm", "client.py", NULL);
-  return strcmp (script, viewer) == 0 && tcgetpgrp (fd) == group && getpgid (group) == group;
+  g_autofree gchar *viewer = group > 1 ? terminal_tmux_opsec_viewer_path (group) : NULL;
+  return viewer != NULL && tcgetpgrp (fd) == group && getpgid (group) == group;
 #else
   (void) widget;
   return FALSE;

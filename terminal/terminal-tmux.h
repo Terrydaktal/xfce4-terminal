@@ -8,6 +8,10 @@
 pid_t
 terminal_tmux_pane_foreground_pid (pid_t client_pid);
 
+/* Identify the managed guest tmux viewer, not arbitrary SSH sessions. */
+gchar *
+terminal_tmux_opsec_viewer_path (pid_t pid);
+
 /* Publish the step for a single local viewer. Zero restores tmux's default. */
 void
 terminal_tmux_set_wheel_step (pid_t client_pid, int pty_fd, guint tenths);

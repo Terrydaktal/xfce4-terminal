@@ -142,7 +142,7 @@ read_application (GPid pid)
       goto invalid;
   if (g_str_has_prefix (application->label, "python3") && application->group == pid)
     {
-      application->launch_path = terminal_application_opsec_viewer_path (pid);
+      application->launch_path = terminal_tmux_opsec_viewer_path (pid);
       if (application->launch_path != NULL)
         {
           g_free (application->label);
@@ -176,37 +176,6 @@ out:
   g_free (contents);
   g_free (path);
   return application;
-}
-
-gchar *
-terminal_application_opsec_viewer_path (GPid pid)
-{
-#ifdef __linux__
-  static const gchar prefix[] = "/usr/bin/python3\0-I\0";
-  gsize size = 0;
-  g_autofree gchar *arguments = read_proc (pid, "cmdline", 65536, &size);
-  if (size <= sizeof (prefix) - 1 || arguments[size - 1] != '\0'
-      || memcmp (arguments, prefix, sizeof (prefix) - 1) != 0)
-    return NULL;
-
-  const gchar *script = arguments + sizeof (prefix) - 1;
-  const gchar *operation = script + strlen (script) + 1;
-  if (operation >= arguments + size
-      || (strcmp (operation, "pi") != 0 && strcmp (operation, "pi-viewer-attach") != 0))
-    return NULL;
-
-  g_autofree gchar *entry = g_build_filename (g_get_home_dir (), ".local", "bin", "opsec-vm", NULL);
-  g_autofree gchar *launcher = g_file_test (entry, G_FILE_TEST_IS_SYMLINK) ? realpath (entry, NULL) : NULL;
-  if (launcher == NULL || !g_str_has_suffix (launcher, "/bin/opsec-vm"))
-    return NULL;
-  g_autofree gchar *bin = g_path_get_dirname (launcher);
-  g_autofree gchar *root = g_path_get_dirname (bin);
-  g_autofree gchar *viewer = g_build_filename (root, "vm", "client.py", NULL);
-  return strcmp (script, viewer) == 0 ? g_steal_pointer (&viewer) : NULL;
-#else
-  (void) pid;
-  return NULL;
-#endif
 }
 
 static gboolean

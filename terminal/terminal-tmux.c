@@ -1,3 +1,4 @@
+#include <fcntl.h>
 #include <gio/gio.h>
 #include <glib/gstdio.h>
 #include <stdio.h>
@@ -130,6 +131,44 @@ out:
   return socket;
 }
 #endif
+
+gchar *
+terminal_tmux_opsec_viewer_path (pid_t pid)
+{
+#ifdef __linux__
+  static const gchar prefix[] = "/usr/bin/python3\0-I\0";
+  g_autofree gchar *proc = g_strdup_printf ("/proc/%d/cmdline", (gint) pid);
+  gchar arguments[8192];
+  struct stat st;
+  gint fd = g_open (proc, O_RDONLY | O_CLOEXEC | O_NONBLOCK, 0);
+  if (fd < 0)
+    return NULL;
+  gssize size = fstat (fd, &st) == 0 && st.st_uid == getuid () && S_ISREG (st.st_mode)
+    ? read (fd, arguments, sizeof (arguments)) : -1;
+  close (fd);
+  if (size <= (gssize) sizeof (prefix) - 1 || arguments[size - 1] != '\0'
+      || memcmp (arguments, prefix, sizeof (prefix) - 1) != 0)
+    return NULL;
+
+  const gchar *script = arguments + sizeof (prefix) - 1;
+  const gchar *operation = script + strlen (script) + 1;
+  if (operation >= arguments + size
+      || (strcmp (operation, "pi") != 0 && strcmp (operation, "pi-viewer-attach") != 0))
+    return NULL;
+
+  g_autofree gchar *entry = g_build_filename (g_get_home_dir (), ".local", "bin", "opsec-vm", NULL);
+  g_autofree gchar *launcher = g_file_test (entry, G_FILE_TEST_IS_SYMLINK) ? realpath (entry, NULL) : NULL;
+  if (launcher == NULL || !g_str_has_suffix (launcher, "/bin/opsec-vm"))
+    return NULL;
+  g_autofree gchar *bin = g_path_get_dirname (launcher);
+  g_autofree gchar *root = g_path_get_dirname (bin);
+  g_autofree gchar *viewer = g_build_filename (root, "vm", "client.py", NULL);
+  return strcmp (script, viewer) == 0 ? g_steal_pointer (&viewer) : NULL;
+#else
+  (void) pid;
+  return NULL;
+#endif
+}
 
 void
 terminal_tmux_set_wheel_step (pid_t client_pid, int pty_fd, guint tenths)
