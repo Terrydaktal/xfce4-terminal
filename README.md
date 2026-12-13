@@ -33,12 +33,26 @@ each input batch instead. Output continues while dragging; changes to the
 selected text still invalidate the selection. Clipboard ownership changes when
 the gesture finishes, as before.
 
-`subprojects/vte.wrap` pins the official source archive and checksum.
-`subprojects/packagefiles/vte/` contains the selection repair and private build
-integration. Meson fetches and patches the source during setup; downloaded
-sources and build products are ignored by Git. Build with `meson setup build`
-and `meson compile -C build`. An existing build can use
-`meson setup --reconfigure build -Dpatched-vte=true`.
+For local development, keep the VTE fork in a sibling checkout named `vte`.
+Edit the renderer there. Before the first Meson setup, run these commands from
+the XFCE Terminal checkout with the patched VTE sources present in `../vte`.
+
+```sh
+ln -s ../../vte subprojects/vte-0.84.1
+meson setup build -Dpatched-vte=true
+meson compile -C build
+```
+
+If Meson has already extracted a source directory at that path, preserve any
+local edits and move the directory aside before linking. For an existing build,
+use `meson setup --reconfigure build -Dpatched-vte=true`. The link is local
+and ignored by Git. Changes to VTE take effect after recompiling XFCE Terminal
+and starting a new terminal process.
+
+Without the link, `subprojects/vte.wrap` uses the pinned GNOME source archive
+and the patch series in `subprojects/packagefiles/vte/`. This fallback also
+applies to exported XFCE source snapshots. It does not include later changes
+from a developer's sibling checkout.
 
 The build-tree executable loads its matching library using Meson's build RPATH.
 Installation places the library under `libdir/xfce4-terminal`, with an
@@ -469,6 +483,13 @@ guest. Other SSH/Mosh sessions keep normal VTE handling.
 The entire locally handled press/motion/release stays local, so no orphan mouse
 release reaches the application. No tmux configuration or server restart is needed;
 open a window using the rebuilt terminal to activate the change.
+
+When smooth wheel scrolling is enabled, **Rows per wheel notch** also controls
+history in local tmux sessions configured with `@xfce-wheel-integration`.
+The terminal sends the step to the attached client on the first wheel event
+after a foreground job or setting changes. Subsequent notches require no
+additional tmux process. Disabling smooth wheel scrolling restores the server's
+default step. Mouse-aware applications still receive the original wheel events.
 
 `test-terminal-context-menu` uses a real widget and private tmux/PTY fixtures to
 check shell, application, Shift, history-selection and Pi-opsec routing under Xvfb.

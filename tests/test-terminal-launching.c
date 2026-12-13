@@ -151,6 +151,42 @@ preference_dialog (void)
   g_object_unref (preferences);
 }
 
+#ifdef HAVE_PRIVATE_VTE_SMOOTH_SCROLLING
+static void
+smooth_scrolling_preferences (void)
+{
+  TerminalPreferences *preferences = terminal_preferences_get ();
+  gboolean original_output, original_wheel, actual_output, actual_wheel;
+  g_object_get (preferences, "smooth-scroll-output", &original_output,
+                "smooth-scroll-wheel", &original_wheel, NULL);
+  g_object_set (preferences, "smooth-scroll-output", FALSE, "smooth-scroll-wheel", TRUE, NULL);
+
+  GtkWidget *dialog = terminal_preferences_dialog_new (TRUE, FALSE);
+  GtkWidget *output = find_widget (dialog, TRUE, "Animate terminal output");
+  GtkWidget *wheel = find_widget (dialog, TRUE, "Animate mouse wheel and touchpad");
+  g_assert_nonnull (find_widget (dialog, FALSE, "Smooth scrolling"));
+  g_assert_nonnull (output);
+  g_assert_nonnull (wheel);
+  g_assert_null (gtk_widget_get_ancestor (output, GTK_TYPE_EXPANDER));
+  g_assert_null (gtk_widget_get_ancestor (wheel, GTK_TYPE_EXPANDER));
+  g_assert_true (gtk_widget_get_visible (output));
+  g_assert_true (gtk_widget_get_visible (wheel));
+  g_assert_false (gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (output)));
+  g_assert_true (gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (wheel)));
+
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (output), TRUE);
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (wheel), FALSE);
+  g_object_get (preferences, "smooth-scroll-output", &actual_output,
+                "smooth-scroll-wheel", &actual_wheel, NULL);
+  g_assert_true (actual_output);
+  g_assert_false (actual_wheel);
+  gtk_widget_destroy (dialog);
+  g_object_set (preferences, "smooth-scroll-output", original_output,
+                "smooth-scroll-wheel", original_wheel, NULL);
+  g_object_unref (preferences);
+}
+#endif
+
 typedef struct
 {
   const gchar *name;
@@ -328,6 +364,9 @@ terminal_launching_register_tests (void)
   };
 
   g_test_add_func ("/terminal/launching/preference-dialog", preference_dialog);
+#ifdef HAVE_PRIVATE_VTE_SMOOTH_SCROLLING
+  g_test_add_func ("/terminal/launching/smooth-scrolling-preferences", smooth_scrolling_preferences);
+#endif
   g_test_add_func ("/terminal/launching/window-parser", window_parser);
   for (guint i = 0; i < G_N_ELEMENTS (options); i++)
     {

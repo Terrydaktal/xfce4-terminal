@@ -1,0 +1,1044 @@
+diff --git a/src/vte.cc b/src/vte.cc
+--- a/src/vte.cc
++++ b/src/vte.cc
+@@ -90,6 +90,7 @@
+ 
+ #include "unicode-width.hh"
+ 
++#include <array>
+ #include <new> /* placement new */
+ #include <utility>
+ 
+@@ -155,7 +156,8 @@
+                 auto screen = m_saved_screen = terminal.m_screen;
+ 
+                 // FIXMEchpe make this a method on VteScreen
+-                m_bottom = screen->insert_delta == long(screen->scroll_delta);
++                m_bottom = screen->insert_delta == long(screen->scroll_delta) &&
++                        !terminal.mouse_scroll_animation_active();
+ 
+                 /* Save the current cursor position. */
+                 m_saved_cursor = screen->cursor;
+@@ -247,6 +249,9 @@
+ void
+ Terminal::unset_widget() noexcept
+ {
++#if VTE_GTK == 3
++        reset_live_scroll();
++#endif
+ #if WITH_A11Y && VTE_GTK == 3
+         set_accessible(nullptr);
+ #endif
+@@ -363,6 +368,8 @@
+ 	}
+ 
+ #if VTE_GTK == 3
++        if (m_live_scroll_frame)
++                m_live_scroll_frame_dirty = true;
+         cairo_rectangle_int_t rect;
+ 	/* Convert the column and row start and end to pixel values
+ 	 * by multiplying by the size of a character cell.
+@@ -524,6 +531,10 @@
+ 	if (G_UNLIKELY (!widget_realized()))
+                 return;
+ 
++#if VTE_GTK == 3
++        if (m_live_scroll_frame)
++                m_live_scroll_frame_dirty = true;
++#endif
+ 	if (m_invalidated_all) {
+ 		return;
+ 	}
+@@ -1932,12 +1943,15 @@
+ }
+ 
+ void
+-Terminal::queue_adjustment_value_changed(double v)
++Terminal::queue_adjustment_value_changed(double v, bool from_mouse_animation)
+ {
+         /* FIXME: do this check in pixel space? */
+ 	if (_vte_double_equal(v, m_screen->scroll_delta))
+                 return;
+ 
++        if (!from_mouse_animation)
++                stop_mouse_scroll_animation();
++
+         _vte_debug_print(vte::debug::category::ADJ,
+                          "Scroll value changed to {:f}",
+                          v);
+@@ -1963,16 +1977,19 @@
+         queue_contents_changed();
+ }
+ 
+-void
+-Terminal::queue_adjustment_value_changed_clamped(double v)
++double
++Terminal::clamp_scroll_value(double value) const noexcept
+ {
+         auto const lower = m_screen->row_data->delta();
+         auto const upper_minus_row_count = m_screen->insert_delta;
+ 
+-        v = std::clamp(v,
+-                       double(lower),
+-                       double(std::max(long(lower), upper_minus_row_count)));
+-	queue_adjustment_value_changed(v);
++        return std::clamp(value, double(lower), double(std::max(long(lower), upper_minus_row_count)));
++}
++
++void
++Terminal::queue_adjustment_value_changed_clamped(double v, bool from_mouse_animation)
++{
++        queue_adjustment_value_changed(clamp_scroll_value(v), from_mouse_animation);
+ }
+ 
+ void
+@@ -2033,6 +2050,7 @@
+ void
+ Terminal::scroll_to_bottom()
+ {
++        stop_mouse_scroll_animation();
+ 	queue_adjustment_value_changed(m_screen->insert_delta);
+ 	_vte_debug_print(vte::debug::category::ADJ,
+ 			"Snapping to bottom of screen");
+@@ -2818,6 +2836,14 @@
+ 
+         amount = CLAMP(amount, 1, bottom - top + 1);
+ 
++#if VTE_GTK == 3
++        if (m_live_scroll_enabled) {
++                ++m_live_scroll_serial;
++                queue_live_scroll(scrolling_region.top(), scrolling_region.bottom(),
++                                  left, right, amount);
++        }
++#endif
++
+         /* Make sure the ring covers the area we'll operate on. */
+         while (long(m_screen->row_data->next()) <= bottom) [[unlikely]]
+                 ring_append(false /* no fill */);
+@@ -2923,6 +2949,14 @@
+ 
+         amount = CLAMP(amount, 1, bottom - top + 1);
+ 
++#if VTE_GTK == 3
++        if (m_live_scroll_enabled) {
++                ++m_live_scroll_serial;
++                queue_live_scroll(scrolling_region.top(), scrolling_region.bottom(),
++                                  left, right, -amount);
++        }
++#endif
++
+         /* Make sure the ring covers the area we'll operate on. */
+         while (long(m_screen->row_data->next()) <= bottom) [[unlikely]]
+                 ring_append(false /* no fill */);
+@@ -3971,6 +4005,125 @@
+         im_preedit_reset();
+ }
+ 
++#if VTE_GTK == 3
++namespace {
++
++constexpr int repaint_max_rows = 256;
++constexpr int repaint_max_columns = 1024;
++constexpr int repaint_max_shift = 6;
++constexpr int repaint_min_distinct_rows = 4;
++using RepaintRows = std::array<uint64_t, repaint_max_rows>;
++
++/* Use each visible glyph and its column, ignoring style and trailing blanks.
++ * tmux can redraw the same text with different attributes. A blank row can
++ * join two matches, but on its own it gives no evidence of movement. */
++RepaintRows
++repaint_rows(Terminal const& terminal,
++             vte::grid::row_t origin,
++             int rows,
++             int columns)
++{
++        auto fingerprints = RepaintRows{};
++        for (int row = 0; row < rows; ++row) {
++                auto const data = terminal.find_row_data(origin + row);
++                if (!data)
++                        continue;
++
++                uint64_t hash = 0;
++                for (int col = 0; col < std::min(columns, int(data->len)); ++col) {
++                        auto const& cell = data->cells[col];
++                        if (cell.c <= ' ' || cell.attr.fragment() || cell.attr.invisible())
++                                continue;
++
++                        hash = (hash ^ (uint64_t(cell.c) << 32 | uint32_t(col))) * 1099511628211ULL;
++                }
++                fingerprints[row] = hash;
++        }
++        return fingerprints;
++}
++
++struct RepaintScroll {
++        int top{};
++        int bottom{};
++        int amount{};
++};
++
++RepaintScroll
++repaint_scroll(RepaintRows const& before, RepaintRows const& after, int rows)
++{
++        int top = 0;
++        while (top < rows && before[top] == after[top])
++                ++top;
++
++        int bottom = rows - 1;
++        while (bottom > top && before[bottom] == after[bottom])
++                --bottom;
++
++        auto best = RepaintScroll{};
++        int best_evidence = 0;
++        bool ambiguous = false;
++        for (int amount = 1; amount <= repaint_max_shift &&
++                             amount + repaint_min_distinct_rows <= bottom - top + 1; ++amount) {
++                int start = top;
++                int last_moved = top;
++                int evidence = 0;
++                auto anchors = std::array<uint64_t, repaint_min_distinct_rows>{};
++                int distinct = 0;
++                for (int row = top; row <= bottom; ++row) {
++                        auto const fingerprint = after[row];
++                        auto const source = row + amount;
++                        if (source <= bottom && fingerprint == before[source]) {
++                                if (fingerprint && fingerprint != before[row] &&
++                                    fingerprint != after[source]) {
++                                        ++evidence;
++                                        last_moved = row;
++                                        if (distinct < repaint_min_distinct_rows &&
++                                            std::find(anchors.begin(), anchors.begin() + distinct,
++                                                      fingerprint) == anchors.begin() + distinct)
++                                                anchors[distinct++] = fingerprint;
++                                }
++                                continue;
++                        }
++
++                        /* Require distinct text and a majority of moving rows in
++                         * the matched run. Keep the stationary header and footer
++                         * outside the animated region. */
++                        if (distinct == repaint_min_distinct_rows && evidence >= amount &&
++                            evidence * 2 > last_moved - start + 1) {
++                                if (evidence > best_evidence) {
++                                        best = {start, last_moved + amount, amount};
++                                        best_evidence = evidence;
++                                        ambiguous = false;
++                                } else if (evidence == best_evidence) {
++                                        ambiguous = true;
++                                }
++                        }
++
++                        start = row + 1;
++                        evidence = 0;
++                        distinct = 0;
++                }
++        }
++
++        if (ambiguous)
++                return {};
++
++        /* The last streaming row can be edited and moved in the same frame,
++         * which breaks its fingerprint match. When the evidence reaches the
++         * footer, keep the same region across these one-row differences. */
++        auto const footer_first = before.begin() + bottom + 1;
++        auto const footer_last = before.begin() + rows;
++        if (best.amount && best.top == top && best.bottom < bottom &&
++            bottom - best.bottom <= best.amount &&
++            std::count_if(footer_first, footer_last, [](auto hash) { return hash != 0; }) >= 2)
++                best.bottom = bottom;
++
++        return best;
++}
++
++} // namespace
++#endif /* VTE_GTK == 3 */
++
+ void
+ Terminal::process_incoming()
+ {
+@@ -3986,6 +4139,20 @@
+ 
+         auto context = ProcessingContext{*this};
+ 
++#if VTE_GTK == 3
++        auto const repaint_origin = m_screen->insert_delta;
++        auto const repaint_columns = m_column_count;
++        auto const repaint_height = m_row_count;
++        auto const repaint_serial = m_live_scroll_serial;
++        bool const check_repaint = m_live_scroll_frame && m_live_scroll_screen == m_screen &&
++                context.m_bottom &&
++                repaint_height > repaint_min_distinct_rows && repaint_height <= repaint_max_rows &&
++                repaint_columns <= repaint_max_columns && live_scroll_allowed();
++        RepaintRows before_repaint;
++        if (check_repaint)
++                before_repaint = repaint_rows(*this, repaint_origin, repaint_height, repaint_columns);
++#endif
++
+         /* PRIMARY is only published when a mouse selection ends.  Output can
+          * already be queued, or the processing source can re-arm PTY reads,
+          * while that selection is still being extended (including autoscroll).
+@@ -4060,6 +4227,38 @@
+                 if (m_scroll_on_output || context.m_bottom || m_screen == &m_alternate_screen) {
+                         scroll_to_bottom();
+                 }
++#if VTE_GTK == 3
++                if (check_repaint && m_screen == context.m_saved_screen &&
++                    _vte_double_equal(m_screen->scroll_delta, m_screen->insert_delta) &&
++                    m_column_count == repaint_columns && m_row_count == repaint_height &&
++                    live_scroll_allowed()) {
++                        auto& pending = m_live_scroll_pending;
++                        if (m_live_scroll_serial == repaint_serial && m_screen->insert_delta == repaint_origin) {
++                                auto const after = repaint_rows(*this, repaint_origin, repaint_height, repaint_columns);
++                                auto const move = repaint_scroll(before_repaint, after, repaint_height);
++                                if (move.amount)
++                                        queue_live_scroll(move.top, move.bottom, 0, repaint_columns - 1, move.amount);
++                        } else if (pending.amount > 0 && !m_live_scroll_pending_invalid &&
++                                   pending.rect.x == m_border.left && pending.rect.y == m_border.top &&
++                                   pending.rect.width == repaint_columns * m_cell_width &&
++                                   pending.rect.height >= (repaint_height - 1) * m_cell_height + 1) {
++                                /* Some inline TUIs scroll the whole grid and then
++                                 * repaint a composer in its old position in the
++                                 * same frame. Keep a confirmed footer stationary. */
++                                auto const after = repaint_rows(*this, m_screen->insert_delta,
++                                                                repaint_height, repaint_columns);
++                                auto const move = repaint_scroll(before_repaint, after, repaint_height);
++                                if (move.amount == pending.amount && move.top == 0 && move.bottom < repaint_height - 1) {
++                                        auto const footer = move.bottom + 1;
++                                        auto const first = before_repaint.begin() + footer;
++                                        auto const last = before_repaint.begin() + repaint_height;
++                                        if (std::equal(first, last, after.begin() + footer) &&
++                                            std::count_if(first, last, [](auto hash) { return hash != 0; }) >= 2)
++                                                pending.clipped_height = footer * m_cell_height;
++                                }
++                        }
++                }
++#endif
+                 /* Deselect the current selection if its contents are changed
+                  * by this insertion. */
+                 if (!m_selection_resolved.empty()) {
+@@ -5319,6 +5518,7 @@
+ 
+ 		/* Unless it's a modifier key, hide the pointer. */
+ 		if (!modifier) {
++                                stop_mouse_scroll_animation(true);
+                         set_pointer_autohidden(true);
+ 		}
+ 
+@@ -7361,6 +7561,17 @@
+ 	bool handled = false;
+ 	gboolean start_selecting = FALSE, extend_selecting = FALSE;
+ 
++        if (mouse_scroll_animation_active()) {
++                stop_mouse_scroll_animation();
++                m_mouse_scroll_interrupted = true;
++        }
++#if VTE_GTK == 3
++        if (m_live_scroll_pending.amount || m_live_scroll_animation.outgoing) {
++                reset_live_scroll();
++                invalidate_all();
++        }
++#endif
++
+         /* Need to ensure the ringview is updated. */
+         ringview_update();
+ 
+@@ -7600,6 +7811,9 @@
+         if (event.button_value() >= 1 && event.button_value() <= 15)
+                 m_mouse_pressed_buttons &= ~(1 << (event.button_value() - 1));
+ 
++        if (!m_mouse_pressed_buttons && m_mouse_scroll_interrupted)
++                stop_mouse_scroll_animation(true);
++
+ 	m_mouse_last_position = pos;
+         m_will_select_after_threshold = false;
+ 
+@@ -8233,6 +8447,9 @@
+ {
+ 	glong old_columns, old_rows;
+ 
++        if (columns != m_column_count || rows != m_row_count)
++                stop_mouse_scroll_animation(true);
++
+         update_insert_delta();  /* addresses https://gitlab.gnome.org/GNOME/vte/-/issues/2258 */
+ 
+ 	_vte_debug_print(vte::debug::category::RESIZE,
+@@ -8301,12 +8518,8 @@
+ void
+ Terminal::set_scroll_value(double value)
+ {
+-        auto const lower = m_screen->row_data->delta();
+-        auto const upper_minus_row_count = m_screen->insert_delta;
+-
+-        value = std::clamp(value,
+-                           double(lower),
+-                           double(std::max(long(lower), upper_minus_row_count)));
++        stop_mouse_scroll_animation();
++        value = clamp_scroll_value(value);
+ 
+         /* Save the difference. */
+         auto const dy = value - m_screen->scroll_delta;
+@@ -8594,6 +8807,10 @@
+ void
+ Terminal::widget_unmap()
+ {
++        stop_mouse_scroll_animation(true);
++#if VTE_GTK == 3
++        reset_live_scroll();
++#endif
+         m_ringview.pause();
+         m_widget_mapped = false;
+ }
+@@ -8675,9 +8892,13 @@
+ 
+ Terminal::~Terminal()
+ {
++#if VTE_GTK == 3
++        reset_live_scroll();
++#endif
+         /* Make sure not to change selection while in destruction. See issue vte#89. */
+         m_changing_selection = true;
+ 
++        stop_mouse_scroll_animation();
+         terminate_child();
+         unset_pty(false /* don't notify widget */);
+ 
+@@ -9992,6 +10213,235 @@
+ 
+ #if VTE_GTK == 3
+ 
++bool
++Terminal::live_scroll_allowed() const noexcept
++{
++        return m_live_scroll_enabled && widget_mapped() && !m_selecting && !m_will_select_after_threshold &&
++               !mouse_scroll_animation_active();
++}
++
++void
++Terminal::queue_live_scroll(int top, int bottom, int left, int right, int amount) noexcept
++{
++        if (!live_scroll_allowed() || !m_live_scroll_frame ||
++            m_live_scroll_screen != m_screen || m_live_scroll_pending_invalid)
++                return;
++
++        auto& pending = m_live_scroll_pending;
++        if (!pending.amount && !_vte_double_equal(m_screen->scroll_delta, m_screen->insert_delta))
++                return;
++
++        auto const cell_width = int(m_cell_width);
++        auto const cell_height = int(m_cell_height);
++        auto const height = get_allocated_rect().height;
++        auto const rect = cairo_rectangle_int_t{
++                m_border.left + left * cell_width,
++                m_border.top + top * cell_height,
++                (right - left + 1) * cell_width,
++                std::min((bottom - top + 1) * cell_height,
++                         height - m_border.top - m_border.bottom - top * cell_height),
++        };
++        auto const total = pending.amount + amount;
++        m_live_scroll_frame_dirty = true;
++        gtk_widget_queue_draw(m_widget);
++        if ((pending.amount &&
++             (!gdk_rectangle_equal(&pending.rect, &rect) ||
++              (pending.amount < 0) != (amount < 0))) ||
++            std::abs(total) * m_cell_height >= rect.height) {
++                m_live_scroll_pending_invalid = true;
++                return;
++        }
++
++        pending = {rect, total};
++}
++
++void
++Terminal::reset_live_scroll() noexcept
++{
++        if (m_live_scroll_tick) {
++                gtk_widget_remove_tick_callback(m_widget, m_live_scroll_tick);
++                m_live_scroll_tick = 0;
++        }
++        m_live_scroll_last_offset = 0;
++        m_live_scroll_frame.reset();
++        m_live_scroll_frame_dirty = false;
++        m_live_scroll_screen = nullptr;
++        m_live_scroll_pending = {};
++        m_live_scroll_pending_invalid = false;
++        m_live_scroll_animation = {};
++}
++
++int
++Terminal::live_scroll_offset(int64_t now, double* velocity) const noexcept
++{
++        auto const& animation = m_live_scroll_animation;
++        if (!animation.outgoing) {
++                if (velocity)
++                        *velocity = 0;
++                return 0;
++        }
++
++        /* Dampen the remaining distance and retain the velocity when another
++         * row arrives. Restarting an ease for each row produces a series of
++         * short accelerations even at a steady output rate. */
++        constexpr double rate = 14.0;
++        auto const elapsed = std::max<int64_t>(now - animation.start_time, 0) / 1000000.0;
++        auto const damping = std::exp(-rate * elapsed);
++        auto const start = double(animation.initial_offset);
++        auto const coefficient = animation.initial_velocity + rate * start;
++        if (velocity)
++                *velocity = (animation.initial_velocity - rate * coefficient * elapsed) * damping;
++        return std::lround((start + coefficient * elapsed) * damping);
++}
++
++void
++Terminal::paint_live_scroll_frame(cairo_t* cr, int pixel_offset, cairo_operator_t op) const noexcept
++{
++        auto const& animation = m_live_scroll_animation;
++        auto const& rect = animation.rect;
++        cairo_save(cr);
++        cairo_set_operator(cr, op);
++        if (pixel_offset) {
++                cairo_rectangle(cr, 0, 0, m_live_scroll_geometry.width, m_live_scroll_geometry.height);
++                cairo_rectangle(cr, rect.x, rect.y, rect.width, rect.height);
++                cairo_set_fill_rule(cr, CAIRO_FILL_RULE_EVEN_ODD);
++                cairo_clip(cr);
++        }
++        cairo_set_source_surface(cr, m_live_scroll_frame.get(), 0, 0);
++        cairo_paint(cr);
++        cairo_restore(cr);
++
++        if (!pixel_offset)
++                return;
++
++        /* The new frame enters at one edge while the retained strip leaves at the other. */
++        auto const scale = m_live_scroll_geometry.scale;
++        auto const offset = double(pixel_offset) / scale;
++        auto const outgoing_height = std::abs(offset);
++        auto const outgoing_top = offset > 0 ? rect.y : rect.y + rect.height - outgoing_height;
++        auto const current_top = offset > 0 ? rect.y + outgoing_height : rect.y;
++        cairo_save(cr);
++        cairo_set_operator(cr, op);
++        cairo_rectangle(cr, rect.x, current_top, rect.width, rect.height - outgoing_height);
++        cairo_clip(cr);
++        cairo_set_source_surface(cr, m_live_scroll_frame.get(), 0, offset);
++        cairo_paint(cr);
++        cairo_restore(cr);
++
++        cairo_save(cr);
++        cairo_set_operator(cr, op);
++        cairo_rectangle(cr, rect.x, outgoing_top, rect.width, outgoing_height);
++        cairo_clip(cr);
++        cairo_set_source_surface(cr, animation.outgoing.get(),
++                                 rect.x, animation.outgoing_y + double(pixel_offset - animation.initial_offset) / scale);
++        cairo_paint(cr);
++        cairo_restore(cr);
++}
++
++bool
++Terminal::draw_live_scroll(cairo_t* cr) noexcept
++{
++        auto const& allocation = get_allocated_rect();
++        auto const geometry = LiveScrollGeometry{
++                allocation.width, allocation.height, widget()->scale_factor(),
++                int(m_cell_width), int(m_cell_height), m_border.left, m_border.top,
++        };
++        auto const device_width = int64_t(geometry.width) * geometry.scale;
++        auto const device_height = int64_t(geometry.height) * geometry.scale;
++        if (device_width <= 0 || device_height <= 0 || device_width > 16384 || device_height > 16384 ||
++            device_width * device_height > 16 * 1024 * 1024) {
++                reset_live_scroll();
++                return false;
++        }
++
++        auto make_surface = [&geometry](int width, int height) {
++                auto surface = vte::take_freeable(cairo_image_surface_create(
++                        CAIRO_FORMAT_ARGB32, width * geometry.scale, height * geometry.scale));
++                if (cairo_surface_status(surface.get()) != CAIRO_STATUS_SUCCESS)
++                        surface.reset();
++                else
++                        cairo_surface_set_device_scale(surface.get(), geometry.scale, geometry.scale);
++                return surface;
++        };
++
++        if (geometry != m_live_scroll_geometry || m_live_scroll_screen != m_screen) {
++                reset_live_scroll();
++                m_live_scroll_frame = make_surface(geometry.width, geometry.height);
++                m_live_scroll_frame_dirty = true;
++                m_live_scroll_geometry = geometry;
++                m_live_scroll_screen = m_screen;
++        }
++        if (!m_live_scroll_frame)
++                return false;
++
++        auto* frame_clock = gtk_widget_get_frame_clock(m_widget);
++        auto const now = frame_clock ? gdk_frame_clock_get_frame_time(frame_clock) : g_get_monotonic_time();
++        double velocity = 0;
++        auto offset = live_scroll_offset(now, &velocity);
++        auto const pending = std::exchange(m_live_scroll_pending, {});
++        if (std::exchange(m_live_scroll_pending_invalid, false)) {
++                m_live_scroll_animation = {};
++                offset = 0;
++        } else if (pending.amount) {
++                auto rect = pending.rect;
++                if (pending.clipped_height > 0)
++                        rect.height = pending.clipped_height;
++                if (offset && (!gdk_rectangle_equal(&rect, &m_live_scroll_animation.rect) ||
++                               (offset < 0) != (pending.amount < 0))) {
++                        m_live_scroll_animation = {};
++                        offset = 0;
++                }
++                if (!offset)
++                        velocity = 0;
++                auto const initial_offset = offset + pending.amount * geometry.cell_height * geometry.scale;
++                auto const height = (std::abs(initial_offset) + geometry.scale - 1) / geometry.scale;
++                auto strip = height < rect.height ? make_surface(rect.width, height) : nullptr;
++                if (strip) {
++                        auto const y = initial_offset > 0 ? rect.y : rect.y + rect.height - height;
++                        auto strip_cr = vte::take_freeable(cairo_create(strip.get()));
++                        cairo_translate(strip_cr.get(), -rect.x, -y);
++                        paint_live_scroll_frame(strip_cr.get(), offset, CAIRO_OPERATOR_SOURCE);
++                        m_live_scroll_animation = {std::move(strip), rect, y, initial_offset, velocity, now};
++                        offset = initial_offset;
++                } else {
++                        m_live_scroll_animation = {};
++                        offset = 0;
++                }
++        } else if (offset == 0) {
++                m_live_scroll_animation = {};
++        }
++
++        if (std::exchange(m_live_scroll_frame_dirty, false)) {
++                auto frame_cr = vte::take_freeable(cairo_create(m_live_scroll_frame.get()));
++                if (!m_clear_background) {
++                        cairo_set_operator(frame_cr.get(), CAIRO_OPERATOR_CLEAR);
++                        cairo_paint(frame_cr.get());
++                        cairo_set_operator(frame_cr.get(), CAIRO_OPERATOR_OVER);
++                }
++                draw_cairo(frame_cr.get());
++        }
++        paint_live_scroll_frame(cr, offset, m_clear_background ? CAIRO_OPERATOR_SOURCE : CAIRO_OPERATOR_OVER);
++        m_live_scroll_last_offset = offset;
++
++        if (offset && !m_live_scroll_tick)
++                m_live_scroll_tick = gtk_widget_add_tick_callback(
++                        m_widget,
++                        +[](GtkWidget* widget, GdkFrameClock* clock, gpointer data) -> gboolean {
++                                auto& terminal = *static_cast<Terminal*>(data);
++                                auto const next_offset = terminal.live_scroll_offset(gdk_frame_clock_get_frame_time(clock));
++                                if (next_offset != terminal.m_live_scroll_last_offset) {
++                                        auto const& rect = terminal.m_live_scroll_animation.rect;
++                                        gtk_widget_queue_draw_area(widget, rect.x, rect.y, rect.width, rect.height);
++                                }
++                                if (next_offset)
++                                        return G_SOURCE_CONTINUE;
++                                terminal.m_live_scroll_tick = 0;
++                                return G_SOURCE_REMOVE;
++                        },
++                        this, nullptr);
++        return true;
++}
++
+ void
+ Terminal::widget_draw(cairo_t* cr) noexcept
+ {
+@@ -10007,6 +10457,18 @@
+         } while (0);
+ #endif /* VTE_DEBUG */
+ 
++        if (live_scroll_allowed() && _vte_double_equal(m_screen->scroll_delta, m_screen->insert_delta)) {
++                if (draw_live_scroll(cr))
++                        return;
++        } else if (m_live_scroll_frame) {
++                reset_live_scroll();
++        }
++        draw_cairo(cr);
++}
++
++void
++Terminal::draw_cairo(cairo_t* cr) noexcept
++{
+         m_draw.set_cairo(cr);
+         m_draw.translate(m_border.left, m_border.top);
+         m_draw.set_scale_factor(widget()->scale_factor());
+@@ -10188,6 +10650,119 @@
+ 
+ #endif /* VTE_GTK == 3 */
+ 
++void
++Terminal::stop_mouse_scroll_animation(bool settle)
++{
++        auto const tick = std::exchange(m_mouse_scroll_tick_id, 0u);
++        auto const interrupted = std::exchange(m_mouse_scroll_interrupted, false);
++        if (tick)
++                gtk_widget_remove_tick_callback(m_widget, tick);
++        if (settle && (tick || interrupted))
++                queue_adjustment_value_changed_clamped(std::round(m_screen->scroll_delta), true);
++}
++
++bool
++Terminal::mouse_scroll_animation_tick(gint64 now)
++{
++        if (m_mouse_scroll_settle_time) {
++                if (now < m_mouse_scroll_settle_time)
++                        return true;
++
++                m_mouse_scroll_settle_time = 0;
++                m_mouse_scroll_start_time = now;
++                m_mouse_scroll_duration = 80 * G_TIME_SPAN_MILLISECOND;
++                m_mouse_scroll_start = m_screen->scroll_delta;
++                m_mouse_scroll_start_tangent = 0.;
++                m_mouse_scroll_target = std::round(m_mouse_scroll_start);
++        }
++
++        auto const duration = m_mouse_scroll_duration;
++        auto const elapsed = now - m_mouse_scroll_start_time;
++        auto const target = std::round(clamp_scroll_value(m_mouse_scroll_target));
++        if (elapsed >= duration || _vte_double_equal(m_screen->scroll_delta, target)) {
++                m_mouse_scroll_tick_id = 0;
++                m_mouse_scroll_velocity = 0.;
++                queue_adjustment_value_changed(target, true);
++                return false;
++        }
++
++        auto const progress = double(std::max(gint64{0}, elapsed)) / duration;
++        auto const remaining = 1. - progress;
++        auto const distance = target - m_mouse_scroll_start;
++        auto const tangent = m_mouse_scroll_start_tangent;
++        /* Cubic Hermite interpolation ramps into motion and preserves momentum
++         * when another wheel event extends an active scroll. */
++        auto const offset = distance * progress * progress * (3. - 2. * progress) +
++                tangent * progress * remaining * remaining;
++        m_mouse_scroll_velocity = (distance * 6. * progress * remaining +
++                                   tangent * remaining * (1. - 3. * progress)) / duration;
++        queue_adjustment_value_changed_clamped(m_mouse_scroll_start + offset, true);
++        return true;
++}
++
++void
++Terminal::smooth_history_scroll(vte::platform::ScrollEvent const& event, double rows)
++{
++        using Kind = vte::platform::ScrollEvent::Kind;
++        auto const now = g_get_monotonic_time();
++
++        if (event.kind() == Kind::eSTOP) {
++                if (mouse_scroll_animation_active() && m_mouse_scroll_settle_time)
++                        m_mouse_scroll_settle_time = now;
++                return;
++        }
++
++        if (!std::isfinite(event.dy()) || _vte_double_equal(event.dy(), 0.))
++                return;
++
++        auto const current = m_screen->scroll_delta;
++        if (event.kind() == Kind::eWHEEL) {
++                auto constexpr wheel_rows = 2.1;
++                auto constexpr duration = 280 * G_TIME_SPAN_MILLISECOND;
++                auto const continuing = mouse_scroll_animation_active() && !m_mouse_scroll_settle_time;
++                auto const base = continuing ? m_mouse_scroll_target : std::round(current);
++                auto const target = clamp_scroll_value(base + wheel_rows * event.dy());
++                if (!mouse_scroll_animation_active() && _vte_double_equal(target, current))
++                        return;
++
++                if (continuing && _vte_double_equal(target, m_mouse_scroll_target))
++                        return;
++
++                auto const distance = std::round(target) - current;
++                m_mouse_scroll_start_tangent = 0.;
++                if (continuing && !_vte_double_equal(distance, 0.)) {
++                        auto const slope = m_mouse_scroll_velocity * duration / distance;
++                        m_mouse_scroll_start_tangent = distance * std::clamp(slope, 0., 1.5);
++                }
++                m_mouse_scroll_settle_time = 0;
++                m_mouse_scroll_start_time = now;
++                m_mouse_scroll_duration = duration;
++                m_mouse_scroll_start = current;
++                m_mouse_scroll_target = target;
++        } else {
++                auto const delta = event.kind() == Kind::ePRECISE_PIXELS
++                        ? event.dy() / m_cell_height : event.dy() * rows;
++                auto const target = clamp_scroll_value(current + delta);
++                if (!mouse_scroll_animation_active() && _vte_double_equal(target, current))
++                        return;
++
++                /* Some backends don't send an explicit end-of-scroll event. */
++                m_mouse_scroll_settle_time = now + 100 * G_TIME_SPAN_MILLISECOND;
++                queue_adjustment_value_changed(target, true);
++        }
++
++        if (!mouse_scroll_animation_active()) {
++                m_mouse_scroll_tick_id = gtk_widget_add_tick_callback(
++                        m_widget,
++                        +[](GtkWidget*, GdkFrameClock* frame_clock, gpointer data) -> gboolean {
++                                return static_cast<Terminal*>(data)->mouse_scroll_animation_tick(
++                                        gdk_frame_clock_get_frame_time(frame_clock));
++                        },
++                        this,
++                        nullptr);
++        }
++}
++
+ bool
+ Terminal::widget_mouse_scroll(vte::platform::ScrollEvent const& event)
+ {
+@@ -10280,8 +10855,14 @@
+                 return true;
+ 	} else if (m_fallback_scrolling) {
+ 		/* Perform a history scroll. */
+-                double dcnt = m_screen->scroll_delta + v * m_mouse_smooth_scroll_y_delta;
+-		queue_adjustment_value_changed_clamped(dcnt);
++                if (m_mouse_scroll_animation_enabled && widget_mapped() &&
++                    m_screen == &m_normal_screen && !m_mouse_pressed_buttons &&
++                    !(event.modifiers() & GDK_BUTTON1_MASK) && !m_selecting) {
++                        smooth_history_scroll(event, v);
++                } else {
++                        auto const dcnt = m_screen->scroll_delta + v * m_mouse_smooth_scroll_y_delta;
++                        queue_adjustment_value_changed_clamped(dcnt, m_mouse_scroll_interrupted);
++                }
+                 m_mouse_smooth_scroll_y_delta = 0;
+                 return true;
+ 	}
+@@ -10413,6 +10994,8 @@
+                 return false;
+ 
+         m_fallback_scrolling = set;
++        if (!set)
++                stop_mouse_scroll_animation(true);
+         return true;
+ }
+ 
+@@ -10723,6 +11306,10 @@
+         if (from_api && !m_input_enabled)
+                 return;
+ 
++        stop_mouse_scroll_animation(true);
++#if VTE_GTK == 3
++        reset_live_scroll();
++#endif
+         auto const freezer = vte::glib::FreezeObjectNotify{m_terminal};
+ 
+         m_bell_pending = false;
+diff --git a/src/vteinternal.hh b/src/vteinternal.hh
+--- a/src/vteinternal.hh
++++ b/src/vteinternal.hh
+@@ -39,6 +39,7 @@
+ #include "debug.hh"
+ #include "clipboard-gtk.hh"
+ #if VTE_GTK == 3
++# include "cairo-glue.hh"
+ # include "drawing-cairo.hh"
+ #elif VTE_GTK == 4
+ # include "drawing-gsk.hh"
+@@ -573,6 +574,22 @@
+         vte::view::coords m_mouse_last_position{-1, -1};
+         double m_mouse_smooth_scroll_x_delta{0.0};
+         double m_mouse_smooth_scroll_y_delta{0.0};
++        bool const m_mouse_scroll_animation_enabled{
++                g_strcmp0(g_getenv("VTE_SMOOTH_SCROLL_WHEEL"), "1") == 0};
++        guint m_mouse_scroll_tick_id{0};
++        gint64 m_mouse_scroll_start_time{0};
++        gint64 m_mouse_scroll_settle_time{0};
++        gint64 m_mouse_scroll_duration{0};
++        double m_mouse_scroll_start{0.0};
++        double m_mouse_scroll_target{0.0};
++        double m_mouse_scroll_start_tangent{0.0};
++        double m_mouse_scroll_velocity{0.0};
++        bool m_mouse_scroll_interrupted{false};
++        bool mouse_scroll_animation_active() const noexcept { return m_mouse_scroll_tick_id != 0; }
++        void stop_mouse_scroll_animation(bool settle = false);
++        bool mouse_scroll_animation_tick(gint64 now);
++        void smooth_history_scroll(vte::platform::ScrollEvent const& event, double rows);
++        double clamp_scroll_value(double value) const noexcept;
+         bool mouse_autoscroll_timer_callback();
+         vte::glib::Timer m_mouse_autoscroll_timer{std::bind(&Terminal::mouse_autoscroll_timer_callback,
+                                                             this),
+@@ -721,6 +738,35 @@
+ 	/* Data used when rendering */
+ #if VTE_GTK == 3
+         vte::view::DrawingCairo m_draw{};
++        struct LiveScrollGeometry {
++                int width{}, height{}, scale{};
++                int cell_width{}, cell_height{}, border_left{}, border_top{};
++                bool operator==(LiveScrollGeometry const&) const = default;
++        };
++        struct LiveScrollOperation {
++                cairo_rectangle_int_t rect{};
++                int amount{};
++                int clipped_height{};
++        };
++        struct LiveScrollAnimation {
++                vte::Freeable<cairo_surface_t> outgoing;
++                cairo_rectangle_int_t rect{};
++                int outgoing_y{};
++                int initial_offset{};
++                double initial_velocity{};
++                int64_t start_time{};
++        };
++        bool const m_live_scroll_enabled{g_strcmp0(g_getenv("VTE_SMOOTH_SCROLL"), "1") == 0};
++        unsigned int m_live_scroll_serial{};
++        unsigned int m_live_scroll_tick{};
++        int m_live_scroll_last_offset{};
++        vte::Freeable<cairo_surface_t> m_live_scroll_frame{};
++        bool m_live_scroll_frame_dirty{};
++        VteScreen const* m_live_scroll_screen{};
++        LiveScrollGeometry m_live_scroll_geometry{};
++        LiveScrollOperation m_live_scroll_pending{};
++        bool m_live_scroll_pending_invalid{};
++        LiveScrollAnimation m_live_scroll_animation{};
+ #elif VTE_GTK == 4
+         vte::view::DrawingGsk m_draw{};
+ #endif
+@@ -1137,6 +1183,15 @@
+                                 int blink_timeout_ms) noexcept;
+ 
+         void draw(cairo_region_t const* region) noexcept;
++#if VTE_GTK == 3
++        bool live_scroll_allowed() const noexcept;
++        void queue_live_scroll(int top, int bottom, int left, int right, int amount) noexcept;
++        void reset_live_scroll() noexcept;
++        int live_scroll_offset(int64_t now, double* velocity = nullptr) const noexcept;
++        void paint_live_scroll_frame(cairo_t* cr, int pixel_offset, cairo_operator_t op) const noexcept;
++        bool draw_live_scroll(cairo_t* cr) noexcept;
++        void draw_cairo(cairo_t* cr) noexcept;
++#endif
+         vte::view::Rectangle cursor_rect();
+         void paint_cursor();
+         void paint_im_preedit_string();
+@@ -1343,8 +1398,8 @@
+         void emit_eof();
+         void emit_selection_changed();
+         void queue_adjustment_changed();
+-        void queue_adjustment_value_changed(double v);
+-        void queue_adjustment_value_changed_clamped(double v);
++        void queue_adjustment_value_changed(double v, bool from_mouse_animation = false);
++        void queue_adjustment_value_changed_clamped(double v, bool from_mouse_animation = false);
+         void adjust_adjustments();
+         void adjust_adjustments_full();
+ 
+diff --git a/src/vteseq.cc b/src/vteseq.cc
+--- a/src/vteseq.cc
++++ b/src/vteseq.cc
+@@ -153,6 +153,9 @@
+ void
+ Terminal::clear_screen()
+ {
++#if VTE_GTK == 3
++        reset_live_scroll();
++#endif
+         maybe_retreat_cursor();
+ 
+         auto row = get_xterm_cursor_row();
+@@ -253,6 +256,13 @@
+ {
+         /* if (new_screen == m_screen) return; ? */
+ 
++        if (new_screen != m_screen) {
++                stop_mouse_scroll_animation(true);
++#if VTE_GTK == 3
++                reset_live_scroll();
++#endif
++        }
++
+         /* The two screens use different hyperlink pools, so carrying on the idx
+          * wouldn't make sense and could lead to crashes.
+          * Ideally we'd carry the target URI itself, but I'm just lazy.
+@@ -328,6 +338,9 @@
+         else
+                 m_mouse_tracking_mode = MouseTrackingMode::eNONE;
+ 
++        if (m_mouse_tracking_mode != MouseTrackingMode::eNONE)
++                stop_mouse_scroll_animation(true);
++
+         m_mouse_smooth_scroll_x_delta = 0.0;
+         m_mouse_smooth_scroll_y_delta = 0.0;
+ 
+diff --git a/src/widget.cc b/src/widget.cc
+--- a/src/widget.cc
++++ b/src/widget.cc
+@@ -1326,8 +1326,16 @@
+         if (!event)
+                 return false;
+ 
++        auto kind = ScrollEvent::Kind::eWHEEL;
++        if (gdk_event_get_event_type(event) == GDK_SCROLL) {
++                if (gdk_scroll_event_is_stop(event))
++                        kind = ScrollEvent::Kind::eSTOP;
++                else if (gdk_scroll_event_get_unit(event) == GDK_SCROLL_UNIT_SURFACE)
++                        kind = ScrollEvent::Kind::ePRECISE_PIXELS;
++        }
++
+         return terminal()->widget_mouse_scroll({gdk_event_get_modifier_state(event),
+-                                                dx, dy});
++                                                dx, dy, kind});
+ }
+ 
+ void
+@@ -1817,6 +1825,7 @@
+         if (gdk_event_get_pointer_emulated(event))
+                 return std::nullopt;
+ 
++        auto kind = ScrollEvent::Kind::eWHEEL;
+         auto dx = double{}, dy = double{};
+         if (!gdk_event_get_scroll_deltas(event, &dx, &dy)) {
+                 auto dir = GdkScrollDirection{};
+@@ -1831,10 +1840,15 @@
+                 case GDK_SCROLL_SMOOTH:
+                 default: __builtin_unreachable();
+                 }
++        } else if (gdk_event_is_scroll_stop_event(event)) {
++                kind = ScrollEvent::Kind::eSTOP;
++        } else {
++                auto const source = gdk_event_get_source_device(event);
++                if (!source || gdk_device_get_source(source) != GDK_SOURCE_MOUSE)
++                        kind = ScrollEvent::Kind::ePRECISE;
+         }
+ 
+-
+-        return ScrollEvent{read_modifiers_from_gdk(event), dx, dy};
++        return ScrollEvent{read_modifiers_from_gdk(event), dx, dy, kind};
+ }
+ 
+ #endif /* VTE_GTK == 3 */
+diff --git a/src/widget.hh b/src/widget.hh
+--- a/src/widget.hh
++++ b/src/widget.hh
+@@ -224,17 +224,27 @@
+         friend class Terminal;
+         friend class EventContext;
+ 
++public:
++        enum class Kind {
++                eWHEEL,
++                ePRECISE,
++                ePRECISE_PIXELS,
++                eSTOP,
++        };
++
+ protected:
+ 
+         ScrollEvent() noexcept = default;
+ 
+         constexpr ScrollEvent(unsigned modifiers,
+                               double dx,
+-                              double dy) noexcept
++                              double dy,
++                              Kind kind) noexcept
+                 : EventBase{EventBase::Type::eMOUSE_SCROLL},
+                   m_modifiers{modifiers},
+                   m_dx{dx},
+-                  m_dy{dy}
++                  m_dy{dy},
++                  m_kind{kind}
+         {
+         }
+ 
+@@ -249,11 +259,13 @@
+         constexpr auto modifiers() const noexcept { return m_modifiers; }
+         constexpr auto dx()        const noexcept { return m_dx;        }
+         constexpr auto dy()        const noexcept { return m_dy;        }
++        constexpr auto kind()      const noexcept { return m_kind;      }
+ 
+ private:
+         unsigned m_modifiers;
+         double m_dx;
+         double m_dy;
++        Kind m_kind;
+ }; // class ScrollEvent
+ 
+ class EventContext {

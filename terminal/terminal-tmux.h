@@ -8,6 +8,10 @@
 pid_t
 terminal_tmux_pane_foreground_pid (pid_t client_pid);
 
+/* Publish the step for a single local viewer. Zero restores tmux's default. */
+void
+terminal_tmux_set_wheel_step (pid_t client_pid, int pty_fd, guint tenths);
+
 /* True only for a verified pane without application mouse input, or copy mode. */
 gboolean
 terminal_tmux_uses_native_context_menu (pid_t client_pid);

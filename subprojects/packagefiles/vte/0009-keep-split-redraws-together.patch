@@ -1,0 +1,258 @@
+diff --git a/src/vte.cc b/src/vte.cc
+--- a/src/vte.cc
++++ b/src/vte.cc
+@@ -4123,6 +4123,8 @@
+                 int start = top;
+                 int last_moved = top;
+                 int evidence = 0;
++                int prefix_start = top;
++                int prefix_evidence = 0;
+                 auto anchors = std::array<uint64_t, repaint_min_distinct_rows>{};
+                 int distinct = 0;
+                 for (int row = top; row <= bottom; ++row) {
+@@ -4147,13 +4149,21 @@
+                         if (distinct == repaint_min_distinct_rows &&
+                             evidence >= std::min(amount, repaint_large_shift) &&
+                             evidence * 2 >= last_moved - start + 1) {
+-                                if (evidence > best_evidence) {
+-                                        best = {start, last_moved + amount, amount};
+-                                        best_evidence = evidence;
++                                /* A single revised row inside a scrolling transcript
++                                 * must not split it in two. Both neighboring runs must
++                                 * independently confirm this same displacement. */
++                                auto const score = evidence + prefix_evidence;
++                                if (score > best_evidence) {
++                                        best = {prefix_evidence ? prefix_start : start, last_moved + amount, amount};
++                                        best_evidence = score;
+                                         ambiguous = false;
+-                                } else if (evidence == best_evidence) {
++                                } else if (score == best_evidence) {
+                                         ambiguous = true;
+                                 }
++                                prefix_start = start;
++                                prefix_evidence = before[row] != after[row] ? evidence : 0;
++                        } else {
++                                prefix_evidence = 0;
+                         }
+ 
+                         start = row + 1;
+@@ -10333,10 +10343,27 @@
+         wheel.deadline = now + 200 * G_TIME_SPAN_MILLISECOND;
+ }
+ 
++/* A remote multiplexer can send a full redraw across multiple PTY reads.
++ * A hidden cursor at the moving boundary, well inside the screen, suggests
++ * we have only the prefix. Keep the previous image and the original grid
++ * until the suffix arrives. Bound the wait even if the sender goes idle. */
++bool
++Terminal::wait_for_repaint(int boundary, int amount) noexcept
++{
++        auto const row = int(m_screen->cursor.row - m_screen->insert_delta);
++        if (m_modes_private.DEC_TEXT_CURSOR() || row < 2 || row + 4 >= m_row_count ||
++            (amount && std::abs(row - boundary) > std::abs(amount) + 2))
++                return false;
++        auto const now = g_get_monotonic_time();
++        if (!m_repaint_deadline)
++                m_repaint_deadline = now + 40 * G_TIME_SPAN_MILLISECOND;
++        return now < m_repaint_deadline;
++}
++
+ /* Resolve once per paint, not once per PTY read. tmux can send five IL/DL
+  * commands followed by a repaint spanning several wheel steps. Use the net
+  * displacement in place of the provisional commands, never add the two. */
+-void
++bool
+ Terminal::resolve_reported_wheel() noexcept
+ {
+         auto& wheel = m_reported_wheel;
+@@ -10344,7 +10371,7 @@
+         if (now > wheel.deadline ||
+             m_row_count > repaint_max_rows || m_column_count > repaint_max_columns) {
+                 wheel.direction = 0;
+-                return;
++                return true;
+         }
+ 
+         auto const after = repaint_rows(*this, m_screen->insert_delta, m_row_count, m_column_count);
+@@ -10357,11 +10384,14 @@
+                 m_live_scroll_pending_invalid = false;
+                 wheel.reversed = false;
+                 wheel.deadline = std::min(wheel.deadline, now + 40 * G_TIME_SPAN_MILLISECOND);
+-                return;
++                return true;
+         }
+         auto move = wheel_repaint_scroll(wheel.before, after, m_row_count, wheel.direction);
+         if (!move.amount && wheel.reversed)
+                 move = wheel_repaint_scroll(wheel.before, after, m_row_count, -wheel.direction);
++        if (move.bottom + 1 < m_row_count && wheel.before != after &&
++            wait_for_repaint(move.bottom, move.amount))
++                return false;
+         if (move.amount) {
+                 pending = {};
+                 m_live_scroll_pending_invalid = false;
+@@ -10370,7 +10400,7 @@
+                 if (!m_live_scroll_enabled && pending.amount)
+                         m_live_scroll_pending_invalid = true;
+                 wheel.before = after;
+-                return;
++                return true;
+         }
+         if (m_mouse_scroll_animation_enabled)
+                 pending.wheel = true;
+@@ -10386,13 +10416,14 @@
+         } else {
+                 wheel.direction = 0;
+         }
++        return true;
+ }
+ 
+-void
++bool
+ Terminal::resolve_output_scroll() noexcept
+ {
+         if (m_row_count > repaint_max_rows || m_column_count > repaint_max_columns)
+-                return;
++                return true;
+ 
+         auto const& before = *m_output_before;
+         auto const after = repaint_rows(*this, m_screen->insert_delta, m_row_count, m_column_count);
+@@ -10400,9 +10431,15 @@
+         auto const& rect = pending.rect;
+         auto const& previous = m_live_scroll_animation;
+         if (pending.amount && (rect.x != m_border.left || rect.width != m_column_count * m_cell_width))
+-                return;
++                return true;
+ 
+         auto const move = repaint_scroll(before, after, m_row_count);
++        /* The first part of the next redraw can overtake the last part
++         * of this one. In that case the longer match may be below the
++         * cursor, with a different displacement above it. */
++        if (move.amount && (!move.top || !std::equal(before.begin(), before.begin() + move.top, after.begin())) &&
++            wait_for_repaint(move.top ? move.top : move.bottom, move.amount))
++                return false;
+         /* Inline TUIs can insert lines in the composer and repaint the
+          * transcript above it in the same frame. The reverse index only
+          * describes the composer. Prefer verified transcript motion. */
+@@ -10414,7 +10451,7 @@
+                 m_live_scroll_pending_invalid = false;
+                 queue_live_scroll(move.top, move.bottom, 0, m_column_count - 1, move.amount);
+                 pending.redraw = true;
+-                return;
++                return true;
+         }
+ 
+         if (lower_insert && previous.strip_offset > 0 && !previous.wheel_duration &&
+@@ -10428,7 +10465,7 @@
+                         pending = {};
+                         m_live_scroll_pending_invalid = false;
+                 }
+-                return;
++                return true;
+         }
+ 
+         /* A whole-screen scroll followed by a fixed footer repaint can
+@@ -10443,6 +10480,7 @@
+                 if (anchors >= 2)
+                         pending.clipped_height = (move.bottom + 1) * m_cell_height;
+         }
++        return true;
+ }
+ 
+ void
+@@ -10495,6 +10533,7 @@
+                 m_live_scroll_tick = 0;
+         }
+         m_live_scroll_last_offset = 0;
++        m_repaint_deadline = 0;
+         m_reported_wheel.direction = 0;
+         m_output_before.reset();
+         m_live_scroll_frame.reset();
+@@ -10707,17 +10746,25 @@
+ {
+         if (!prepare_live_scroll_frame())
+                 return false;
++        auto const& geometry = m_live_scroll_geometry;
++        auto* frame_clock = gtk_widget_get_frame_clock(m_widget);
++        auto const now = frame_clock ? gdk_frame_clock_get_frame_time(frame_clock) : g_get_monotonic_time();
++        auto offset = live_scroll_offset(now);
+         if (m_live_scroll_frame_dirty) {
++                bool ready = true;
+                 if (m_reported_wheel.direction)
+-                        resolve_reported_wheel();
++                        ready = resolve_reported_wheel();
+                 else if (m_output_before && m_live_scroll_enabled)
+-                        resolve_output_scroll();
++                        ready = resolve_output_scroll();
++                if (!ready) {
++                        paint_live_scroll_frame(cr, offset, m_clear_background ? CAIRO_OPERATOR_SOURCE : CAIRO_OPERATOR_OVER);
++                        m_live_scroll_last_offset = offset;
++                        request_live_scroll_tick();
++                        return true;
++                }
+         }
++        m_repaint_deadline = 0;
+         m_output_before.reset();
+-        auto const& geometry = m_live_scroll_geometry;
+-        auto* frame_clock = gtk_widget_get_frame_clock(m_widget);
+-        auto const now = frame_clock ? gdk_frame_clock_get_frame_time(frame_clock) : g_get_monotonic_time();
+-        auto offset = live_scroll_offset(now);
+         auto const pending = std::exchange(m_live_scroll_pending, {});
+         if (std::exchange(m_live_scroll_pending_invalid, false)) {
+                 m_live_scroll_animation = {};
+@@ -10791,11 +10838,23 @@
+         paint_live_scroll_frame(cr, offset, m_clear_background ? CAIRO_OPERATOR_SOURCE : CAIRO_OPERATOR_OVER);
+         m_live_scroll_last_offset = offset;
+ 
+-        if (offset && !m_live_scroll_tick)
++        if (offset)
++                request_live_scroll_tick();
++        return true;
++}
++
++void
++Terminal::request_live_scroll_tick() noexcept
++{
++        if (!m_live_scroll_tick)
+                 m_live_scroll_tick = gtk_widget_add_tick_callback(
+                         m_widget,
+                         +[](GtkWidget* widget, GdkFrameClock* clock, gpointer data) -> gboolean {
+                                 auto& terminal = *static_cast<Terminal*>(data);
++                                if (terminal.m_repaint_deadline) {
++                                        gtk_widget_queue_draw(widget);
++                                        return G_SOURCE_CONTINUE;
++                                }
+                                 auto const next_offset = terminal.live_scroll_offset(gdk_frame_clock_get_frame_time(clock));
+                                 if (next_offset != terminal.m_live_scroll_last_offset) {
+                                         auto const& rect = terminal.m_live_scroll_animation.rect;
+@@ -10812,7 +10871,6 @@
+                                 return G_SOURCE_REMOVE;
+                         },
+                         this, nullptr);
+-        return true;
+ }
+ 
+ void
+diff --git a/src/vteinternal.hh b/src/vteinternal.hh
+--- a/src/vteinternal.hh
++++ b/src/vteinternal.hh
+@@ -783,6 +783,7 @@
+         unsigned int m_live_scroll_deceleration_ms{70};
+         unsigned int m_live_scroll_backlog_rows{8};
+         std::optional<RepaintRows> m_output_before{};
++        int64_t m_repaint_deadline{};
+         unsigned int m_live_scroll_tick{};
+         int m_live_scroll_last_offset{};
+         vte::Freeable<cairo_surface_t> m_live_scroll_frame{};
+@@ -1211,8 +1212,10 @@
+ #if VTE_GTK == 3
+         bool live_scroll_allowed() const noexcept;
+         void note_reported_wheel(int direction, unsigned reports) noexcept;
+-        void resolve_reported_wheel() noexcept;
+-        void resolve_output_scroll() noexcept;
++        bool wait_for_repaint(int boundary, int amount) noexcept;
++        bool resolve_reported_wheel() noexcept;
++        bool resolve_output_scroll() noexcept;
++        void request_live_scroll_tick() noexcept;
+         bool prepare_live_scroll_frame() noexcept;
+         void render_live_scroll_frame() noexcept;
+         void queue_live_scroll(int top, int bottom, int left, int right, int amount) noexcept;

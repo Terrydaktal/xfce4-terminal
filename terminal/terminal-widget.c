@@ -289,6 +289,8 @@ struct _TerminalWidget
   TerminalMouseSelection mouse_selection;
   gchar *tmux_selection_pane;
   pid_t tmux_selection_client;
+  pid_t wheel_group;
+  guint wheel_tenths;
   gboolean tmux_selection_drag_failed;
   gboolean tmux_selection_legacy;
   gdouble selection_press_y;
@@ -3155,6 +3157,34 @@ terminal_widget_delegate_tmux_drag (TerminalWidget *widget, pid_t client,
 #endif
 
 
+#ifdef HAVE_PRIVATE_VTE_SMOOTH_SCROLLING
+static void
+terminal_widget_sync_tmux_wheel (TerminalWidget *widget)
+{
+  VtePty *pty = vte_terminal_get_pty (VTE_TERMINAL (widget));
+  int fd = pty != NULL ? vte_pty_get_fd (pty) : -1;
+  pid_t group = fd >= 0 ? tcgetpgrp (fd) : -1;
+  if (group <= 0)
+    return;
+
+  gboolean enabled;
+  gdouble lines;
+  g_object_get (widget->preferences, "smooth-scroll-wheel", &enabled,
+                "smooth-scroll-wheel-lines", &lines, NULL);
+  guint tenths = enabled ? (guint) (lines * 10 + 0.5) : 0;
+  if (group == widget->wheel_group && tenths == widget->wheel_tenths)
+    return;
+
+  /* Register once per foreground job or preference change. Leave wheel
+   * reports untouched so mouse-aware applications still get one notch. */
+  widget->wheel_group = group;
+  widget->wheel_tenths = tenths;
+  pid_t client = terminal_widget_tmux_client_for_pty (pty);
+  if (client > 0)
+    terminal_tmux_set_wheel_step (client, fd, tenths);
+}
+#endif
+
 static gboolean
 terminal_widget_scroll_event (GtkWidget *widget, GdkEventScroll *event)
 {
@@ -3166,6 +3196,11 @@ terminal_widget_scroll_event (GtkWidget *widget, GdkEventScroll *event)
   guint modifiers = event->state & gtk_accelerator_get_default_mod_mask ();
   gboolean vertical = event->direction == GDK_SCROLL_UP || event->direction == GDK_SCROLL_DOWN
     || (event->direction == GDK_SCROLL_SMOOTH && event->delta_y != 0);
+
+#ifdef HAVE_PRIVATE_VTE_SMOOTH_SCROLLING
+  if (vertical && !gdk_event_get_pointer_emulated ((GdkEvent *) event))
+    terminal_widget_sync_tmux_wheel (terminal_widget);
+#endif
 
   if (vertical && ((event->state & GDK_BUTTON1_MASK)
                    || terminal_widget->mouse_selection != TERMINAL_MOUSE_SELECTION_DEFAULT)

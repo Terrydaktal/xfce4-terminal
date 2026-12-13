@@ -1,0 +1,145 @@
+diff --git a/src/vte.cc b/src/vte.cc
+--- a/src/vte.cc
++++ b/src/vte.cc
+@@ -4044,7 +4044,7 @@
+         int top{};
+         int bottom{};
+         int amount{};
+-        bool preview{};
++        int history_end{}; /* Exclusive end of a separately scrolled history region. */
+ };
+ 
+ /* A mouse-aware application can repaint its entire viewport instead of
+@@ -4103,34 +4103,69 @@
+         return {};
+ }
+ 
+-/* A live command can move into history with an updated heading while
+- * another takes its place. The repeated lines of the new command look
+- * fixed. Follow the old block's body across the heading change, requiring
+- * a blank between blocks and a separate stationary footer. */
++/* A background result can be inserted above a different running command.
++ * Check their list markers and indentation without depending on the labels
++ * or the command text. Only inspect these cells for a candidate pair. */
+ bool
+-replaced_preview(RepaintRows const& before, RepaintRows const& after,
+-                 int rows, int row, int amount) noexcept
++matching_list_blocks(Terminal const& terminal, int first, int second) noexcept
++{
++        auto const marker = [&](int row) -> std::pair<int, gunichar> {
++                auto const data = terminal.find_row_data(terminal.m_screen->insert_delta + row);
++                if (data) {
++                        for (int col = 0; col < data->len; ++col) {
++                                auto const& cell = data->cells[col];
++                                if (cell.c > ' ' && !cell.attr.fragment() && !cell.attr.invisible())
++                                        return {col, _vte_unistr_get_base(cell.c)};
++                        }
++                }
++                return {};
++        };
++        auto const heading = marker(first);
++        auto const body = marker(first + 1);
++        return heading.second && body.second && body.first > heading.first &&
++               !g_unichar_isalnum(heading.second) && !g_unichar_isalnum(body.second) &&
++               heading == marker(second) && body == marker(second + 1);
++}
++
++/* A command can gain result lines or be committed along with other commands.
++ * Measure the old preview up to its footer gap, independently of how many
++ * rows were inserted. */
++std::optional<int>
++replacement_bottom(Terminal const& terminal, RepaintRows const& before, RepaintRows const& after,
++                   int rows, int row, int amount) noexcept
+ {
+         auto const source = row + amount;
+-        auto const end = source + amount - 1;
+-        if (amount < 4 || end + 2 >= rows || !row ||
+-            after[row - 1] || after[source - 1] || before[source - 1] || after[end] ||
+-            !after[row] || !before[source] || !after[source] || before[source] == after[row])
+-                return false;
++        if (!row || source >= rows || before[source - 1] || after[row - 1] ||
++            !before[source] || !after[row] || before[source] == after[row])
++                return {};
+ 
+-        for (int i = source + 1; i < end; ++i)
+-                if (!after[i] || !before[i] || before[i] != after[i - amount])
+-                        return false;
++        int end = source + 1;
++        while (end < rows && before[end])
++                ++end;
++
++        /* Require a blank separating the commands and the same footer gap. */
++        if (end - source < 3 || end + 2 >= rows || after[end] || !after[end - 1] ||
++            std::find(after.begin() + end - amount, after.begin() + end, 0) == after.begin() + end)
++                return {};
++
++        /* The old body either moved intact below a revised heading or
++         * stayed in place while another item in the same list finished. */
++        auto const body = before.begin() + source + 1;
++        if (!std::equal(body, before.begin() + end, after.begin() + row + 1) &&
++            (after[source - 1] || !std::equal(body, before.begin() + end, after.begin() + source + 1) ||
++             !matching_list_blocks(terminal, row, source)))
++                return {};
+ 
+         int anchors = 0;
+         for (int i = end + 1; i < rows; ++i)
+                 if (before[i] && before[i] == after[i] && ++anchors == 2)
+-                        return true;
+-        return false;
++                        return end - 1;
++        return {};
+ }
+ 
+ RepaintScroll
+-repaint_scroll(RepaintRows const& before, RepaintRows const& after, int rows, int previous_bottom)
++repaint_scroll(Terminal const& terminal, RepaintRows const& before, RepaintRows const& after,
++               int rows, int previous_bottom)
+ {
+         int top = 0;
+         while (top < rows && before[top] == after[top])
+@@ -4170,13 +4205,17 @@
+                                 continue;
+                         }
+ 
+-                        if (start == top && distinct == repaint_min_distinct_rows &&
+-                            replaced_preview(before, after, rows, row, amount)) {
+-                                /* Repeated rows at the top may also belong to
+-                                 * the overlap. Preserve any actual header. */
+-                                while (start > 0 && after[start - 1] == before[start - 1 + amount])
+-                                        --start;
+-                                return {start, source + amount - 2, amount, true};
++                        if (start == top && distinct == repaint_min_distinct_rows) {
++                                /* An unchanged preview can put the separator
++                                 * just outside the changed rows. */
++                                auto const heading = fingerprint ? row : row + 1;
++                                if (auto last = replacement_bottom(terminal, before, after, rows, heading, amount)) {
++                                        /* Repeated rows at the top may also belong to
++                                         * the overlap. Preserve any actual header. */
++                                        while (start > 0 && after[start - 1] == before[start - 1 + amount])
++                                                --start;
++                                        return {start, *last, amount, heading + amount - 1};
++                                }
+                         }
+ 
+                         /* Blank lines between paragraphs support a match but
+@@ -10533,7 +10572,7 @@
+         auto const scrolling_up = previous.strip_offset > 0 && !previous.wheel_duration &&
+                 previous.rect.y == m_border.top && previous.rect.width == m_column_count * m_cell_width;
+         auto const previous_bottom = scrolling_up ? previous.rect.height / m_cell_height - 1 : -1;
+-        auto move = repaint_scroll(before, after, m_row_count, previous_bottom);
++        auto move = repaint_scroll(*this, before, after, m_row_count, previous_bottom);
+         /* The first part of the next redraw can overtake the last part
+          * of this one. In that case the longer match may be below the
+          * cursor, with a different displacement above it. */
+@@ -10555,9 +10594,9 @@
+         /* Direct terminals get a scroll command ending immediately above
+          * the live block. Include its separately repainted rows only when
+          * the old block reappears inside that exact scroll region. */
+-        auto const history_only = move.preview && move.amount == pending.amount &&
++        auto const history_only = move.history_end && move.amount == pending.amount &&
+                 rect.y == m_border.top + move.top * m_cell_height &&
+-                rect.height == (move.bottom + 1 - move.amount - move.top) * m_cell_height;
++                rect.height == (move.history_end - move.top) * m_cell_height;
+         if (move.amount && (history_only || !pending.amount ||
+                             (move.top == 0 && (pending.amount < 0 || m_live_scroll_pending_invalid)))) {
+                 pending = {};

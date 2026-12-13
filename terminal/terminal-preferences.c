@@ -138,6 +138,16 @@ enum
   PROP_SCROLLING_ON_KEYSTROKE,
   PROP_SCROLLING_UNLIMITED,
   PROP_KINETIC_SCROLLING,
+#ifdef HAVE_PRIVATE_VTE_SMOOTH_SCROLLING
+  PROP_SMOOTH_SCROLL_OUTPUT,
+  PROP_SMOOTH_SCROLL_OUTPUT_ACCELERATION,
+  PROP_SMOOTH_SCROLL_OUTPUT_DECELERATION,
+  PROP_SMOOTH_SCROLL_OUTPUT_MAX_LAG,
+  PROP_SMOOTH_SCROLL_WHEEL,
+  PROP_SMOOTH_SCROLL_WHEEL_LINES,
+  PROP_SMOOTH_SCROLL_WHEEL_DURATION,
+  PROP_SMOOTH_SCROLL_TRACKPAD_SETTLE,
+#endif
   PROP_SHORTCUTS_NO_MENUKEY,
   PROP_SHORTCUTS_NO_MNEMONICS,
   PROP_TITLE_INITIAL,
@@ -1340,6 +1350,33 @@ terminal_preferences_class_init (TerminalPreferencesClass *klass)
                           "KineticScrolling",
                           FALSE,
                           G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+#ifdef HAVE_PRIVATE_VTE_SMOOTH_SCROLLING
+  preferences_props[PROP_SMOOTH_SCROLL_OUTPUT] =
+    g_param_spec_boolean ("smooth-scroll-output", NULL, NULL, FALSE,
+                          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+  preferences_props[PROP_SMOOTH_SCROLL_OUTPUT_ACCELERATION] =
+    g_param_spec_uint ("smooth-scroll-output-acceleration", NULL, NULL, 20, 250, 70,
+                       G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+  preferences_props[PROP_SMOOTH_SCROLL_OUTPUT_DECELERATION] =
+    g_param_spec_uint ("smooth-scroll-output-deceleration", NULL, NULL, 20, 400, 70,
+                       G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+  preferences_props[PROP_SMOOTH_SCROLL_OUTPUT_MAX_LAG] =
+    g_param_spec_uint ("smooth-scroll-output-max-lag", NULL, NULL, 1, 32, 8,
+                       G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+  preferences_props[PROP_SMOOTH_SCROLL_WHEEL] =
+    g_param_spec_boolean ("smooth-scroll-wheel", NULL, NULL, FALSE,
+                          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+  preferences_props[PROP_SMOOTH_SCROLL_WHEEL_LINES] =
+    g_param_spec_double ("smooth-scroll-wheel-lines", NULL, NULL, 0.5, 12.0, 2.1,
+                         G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+  preferences_props[PROP_SMOOTH_SCROLL_WHEEL_DURATION] =
+    g_param_spec_uint ("smooth-scroll-wheel-duration", NULL, NULL, 50, 600, 280,
+                       G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+  preferences_props[PROP_SMOOTH_SCROLL_TRACKPAD_SETTLE] =
+    g_param_spec_uint ("smooth-scroll-trackpad-settle", NULL, NULL, 20, 300, 80,
+                       G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+#endif
 
   /**
    * TerminalPreferences:scrolling-on-output:

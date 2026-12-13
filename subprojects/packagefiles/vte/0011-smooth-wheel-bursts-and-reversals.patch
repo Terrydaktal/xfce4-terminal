@@ -1,0 +1,134 @@
+diff --git a/src/vte.cc b/src/vte.cc
+--- a/src/vte.cc
++++ b/src/vte.cc
+@@ -10683,28 +10683,47 @@
+ Terminal::retarget_reported_wheel(LiveScrollAnimation& next, GdkFrameClock* clock,
+                                   int offset, int pixels) const noexcept
+ {
+-        /* Estimate speed from confirmed travel, since applications choose
+-         * their own step size and can combine several reports in one reply.
+-         * The first step always gets the configured duration. */
+-        constexpr auto interval = 20 * G_TIME_SPAN_MILLISECOND;
+-        next.wheel_rate = double(std::abs(pixels)) / interval;
++        /* A single notch always gets the configured duration. */
+         next.wheel_duration = m_mouse_scroll_wheel_duration;
+-        if (!offset || (offset < 0) != (next.strip_offset < 0))
++        if (!offset)
+                 return;
+ 
+         auto const& previous = m_live_scroll_animation;
+         auto const elapsed = std::max<int64_t>(next.last_time - previous.last_time, 0);
+-        if ((offset < 0) == (pixels < 0)) {
+-                next.wheel_rate = (previous.wheel_rate * interval + std::abs(pixels)) / (interval + elapsed);
++        auto const step = std::abs(pixels);
++        gint64 refresh = 0;
++        if (clock)
++                gdk_frame_clock_get_refresh_info(clock, next.last_time, &refresh, nullptr);
++        /* Allow at least three frames per screen of travel when a burst
++         * extends the outgoing strip beyond the viewport. */
++        auto const viewport = next.rect.height * m_live_scroll_geometry.scale;
++        auto const screens = std::max(1., next.distance / viewport);
++        auto const minimum = std::max<int64_t>(1, int64_t(3 * refresh * screens));
++        if ((offset < 0) != (next.strip_offset < 0)) {
++                /* Only retrace the part already shown. Scaling time by the
++                 * square root of distance keeps the starting acceleration
++                 * constant, without carrying velocity in the wrong direction. */
++                auto const duration = int64_t(previous.wheel_duration * std::sqrt(next.distance / step));
++                next.wheel_duration = std::min(next.wheel_duration, std::max(duration, minimum));
++        } else if ((offset < 0) == (pixels < 0)) {
++                /* tmux can combine several notches into one redraw. Estimate
++                 * speed from confirmed pixels over several frames. Start with
++                 * a short interval at the configured pace so the second report
++                 * can accelerate promptly without assuming a fast first step. */
++                auto const cruise = 0.75 * viewport;
++                auto const cruising = previous.wheel_rate > 0.;
++                auto const weight = (cruising ? 150 : 20) * G_TIME_SPAN_MILLISECOND;
++                auto const rate = cruising ? previous.wheel_rate : cruise / next.wheel_duration;
++                next.wheel_rate = (rate * weight + step) / (weight + elapsed);
++
+                 /* At steady speed the cubic's initial slope is 1.5 times
+-                 * distance / duration. Aim for half a viewport of lag, but
+-                 * give even a large batch at least three frames to settle. */
+-                auto const viewport = next.rect.height * m_live_scroll_geometry.scale;
+-                auto const duration = int64_t(0.75 * viewport / next.wheel_rate);
+-                gint64 refresh = 0;
+-                if (clock)
+-                        gdk_frame_clock_get_refresh_info(clock, next.last_time, &refresh, nullptr);
+-                next.wheel_duration = std::min(next.wheel_duration, std::max(duration, 3 * refresh));
++                 * distance / duration. Aim for half a viewport of lag, plus
++                 * half a step just after a reply. Blend in the actual distance
++                 * so an early or late frame doesn't cause a pulse in speed.
++                 * Limit the extra settling time from a large batch to 10%. */
++                auto const fraction = 2. * next.distance / (viewport + step);
++                auto const duration = int64_t(cruise * std::min(1.1, 0.6 + 0.4 * fraction) / next.wheel_rate);
++                next.wheel_duration = std::min(next.wheel_duration, std::max(duration, minimum));
+         } else {
+                 /* A reversal that only cancels part of the remaining travel
+                  * must not restart the old movement for another full step. */
+@@ -10716,10 +10735,19 @@
+ }
+ 
+ void
+-Terminal::paint_live_scroll_frame(cairo_t* cr, int pixel_offset, cairo_operator_t op) const noexcept
++Terminal::paint_live_scroll_frame(cairo_t* cr, int pixel_offset, cairo_operator_t op,
++                                  int strip_height) const noexcept
+ {
+         auto const& animation = m_live_scroll_animation;
+-        auto const& rect = animation.rect;
++        auto rect = animation.rect;
++        /* When retaining a burst, concatenate the outgoing pixels and the
++         * newly displaced part of the current frame, even beyond the visible
++         * edge. Normal draws stay clipped to the scroll region. */
++        if (strip_height > rect.height) {
++                if (pixel_offset < 0)
++                        rect.y -= strip_height - rect.height;
++                rect.height = strip_height;
++        }
+         cairo_save(cr);
+         cairo_set_operator(cr, op);
+         if (pixel_offset) {
+@@ -10738,7 +10766,7 @@
+         /* The new frame enters at one edge while the retained strip leaves at the other. */
+         auto const scale = m_live_scroll_geometry.scale;
+         auto const offset = double(pixel_offset) / scale;
+-        auto const outgoing_height = std::abs(offset);
++        auto const outgoing_height = std::min(std::abs(offset), double(rect.height));
+         auto const outgoing_top = offset > 0 ? rect.y : rect.y + rect.height - outgoing_height;
+         auto const current_top = offset > 0 ? rect.y + outgoing_height : rect.y;
+         cairo_save(cr);
+@@ -10863,7 +10891,11 @@
+                  * from the old image instead of skipping its first rows. */
+                 auto const backlog = live_scroll_backlog_pixels();
+                 auto const layout_change = pending.redraw && pixels > backlog;
+-                auto const limit = pending.wheel || layout_change ? viewport_limit : std::min(viewport_limit, backlog);
++                /* Retain up to one extra screen only when a wheel burst
++                 * overtakes the animation. Dropping the excess here jumps
++                 * straight past rows before the new speed takes effect. */
++                auto const limit = pending.wheel ? 2 * viewport_limit :
++                        layout_change ? viewport_limit : std::min(viewport_limit, backlog);
+                 auto const initial_offset = std::clamp(total_offset, -limit, limit);
+                 auto const height = (std::abs(initial_offset) + geometry.scale - 1) / geometry.scale;
+                 auto strip = height > 0 ? make_live_surface(rect.width, height, geometry.scale) : nullptr;
+@@ -10876,7 +10908,8 @@
+                         auto const source_offset = std::clamp(offset - skipped, std::min(0, offset), std::max(0, offset));
+                         auto const crop = double(skipped - (offset - source_offset)) / geometry.scale;
+                         cairo_translate(strip_cr.get(), -rect.x, -y - crop);
+-                        paint_live_scroll_frame(strip_cr.get(), source_offset, CAIRO_OPERATOR_SOURCE);
++                        paint_live_scroll_frame(strip_cr.get(), source_offset, CAIRO_OPERATOR_SOURCE,
++                                                pending.wheel ? height : 0);
+                         /* Reversing the wheel subtracts the unfinished travel
+                          * before choosing which edge of the old frame to keep. */
+                         auto const distance = pending.wheel ? double(std::abs(initial_offset)) :
+diff --git a/src/vteinternal.hh b/src/vteinternal.hh
+--- a/src/vteinternal.hh
++++ b/src/vteinternal.hh
+@@ -1225,7 +1225,8 @@
+         int live_scroll_offset(int64_t now) noexcept;
+         void retarget_reported_wheel(LiveScrollAnimation& next, GdkFrameClock* clock,
+                                      int offset, int pixels) const noexcept;
+-        void paint_live_scroll_frame(cairo_t* cr, int pixel_offset, cairo_operator_t op) const noexcept;
++        void paint_live_scroll_frame(cairo_t* cr, int pixel_offset, cairo_operator_t op,
++                                     int strip_height = 0) const noexcept;
+         bool draw_live_scroll(cairo_t* cr) noexcept;
+         void draw_cairo(cairo_t* cr) noexcept;
+ #endif

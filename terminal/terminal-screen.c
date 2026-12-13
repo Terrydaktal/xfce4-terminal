@@ -62,6 +62,19 @@ extern gchar *vte_terminal_get_scrollback_format (VteTerminal *terminal,
                                                  gsize *length);
 #endif
 
+#ifdef HAVE_PRIVATE_VTE_SMOOTH_SCROLLING
+extern void vte_terminal_set_xfce_smooth_scroll_output (VteTerminal *terminal,
+                                                       gboolean enabled,
+                                                       guint acceleration_ms,
+                                                       guint deceleration_ms,
+                                                       guint backlog_rows);
+extern void vte_terminal_set_xfce_smooth_scroll_wheel (VteTerminal *terminal,
+                                                      gboolean enabled,
+                                                      double lines,
+                                                      guint duration_ms,
+                                                      guint settle_ms);
+#endif
+
 /* offset of saturation random value */
 #define SATURATION_WINDOW 0.20
 
@@ -176,6 +189,12 @@ static void
 terminal_screen_update_scrolling_on_keystroke (TerminalScreen *screen);
 static void
 terminal_screen_update_kinetic_scrolling (TerminalScreen *screen);
+#ifdef HAVE_PRIVATE_VTE_SMOOTH_SCROLLING
+static void
+terminal_screen_update_smooth_scroll_output (TerminalScreen *screen);
+static void
+terminal_screen_update_smooth_scroll_wheel (TerminalScreen *screen);
+#endif
 static void
 terminal_screen_update_text_blink_mode (TerminalScreen *screen);
 static void
@@ -437,6 +456,10 @@ terminal_screen_init (TerminalScreen *screen)
   terminal_screen_update_scrolling_on_output (screen);
   terminal_screen_update_scrolling_on_keystroke (screen);
   terminal_screen_update_kinetic_scrolling (screen);
+#ifdef HAVE_PRIVATE_VTE_SMOOTH_SCROLLING
+  terminal_screen_update_smooth_scroll_output (screen);
+  terminal_screen_update_smooth_scroll_wheel (screen);
+#endif
   terminal_screen_update_text_blink_mode (screen);
   terminal_screen_update_word_chars (screen);
   terminal_screen_update_background (screen);
@@ -727,6 +750,12 @@ terminal_screen_preferences_changed (TerminalPreferences *preferences,
     terminal_screen_update_scrolling_on_keystroke (screen);
   else if (strcmp ("kinetic-scrolling", name) == 0)
     terminal_screen_update_kinetic_scrolling (screen);
+#ifdef HAVE_PRIVATE_VTE_SMOOTH_SCROLLING
+  else if (g_str_has_prefix (name, "smooth-scroll-output"))
+    terminal_screen_update_smooth_scroll_output (screen);
+  else if (g_str_has_prefix (name, "smooth-scroll-wheel") || strcmp (name, "smooth-scroll-trackpad-settle") == 0)
+    terminal_screen_update_smooth_scroll_wheel (screen);
+#endif
   else if (strcmp ("text-blink-mode", name) == 0)
     terminal_screen_update_text_blink_mode (screen);
   else if (strncmp ("title-", name, strlen ("title-")) == 0)
@@ -1474,6 +1503,43 @@ terminal_screen_update_kinetic_scrolling (TerminalScreen *screen)
                 "scroll-unit-is-pixels", kinetic,
                 NULL);
 }
+
+#ifdef HAVE_PRIVATE_VTE_SMOOTH_SCROLLING
+static void
+terminal_screen_update_smooth_scroll_output (TerminalScreen *screen)
+{
+  gboolean enabled;
+  guint acceleration_ms, deceleration_ms, backlog_rows;
+
+  g_object_get (screen->preferences,
+                "smooth-scroll-output", &enabled,
+                "smooth-scroll-output-acceleration", &acceleration_ms,
+                "smooth-scroll-output-deceleration", &deceleration_ms,
+                "smooth-scroll-output-max-lag", &backlog_rows,
+                NULL);
+  vte_terminal_set_xfce_smooth_scroll_output (VTE_TERMINAL (screen->terminal), enabled,
+                                              acceleration_ms, deceleration_ms, backlog_rows);
+}
+
+
+
+static void
+terminal_screen_update_smooth_scroll_wheel (TerminalScreen *screen)
+{
+  gboolean enabled;
+  double lines;
+  guint duration_ms, settle_ms;
+
+  g_object_get (screen->preferences,
+                "smooth-scroll-wheel", &enabled,
+                "smooth-scroll-wheel-lines", &lines,
+                "smooth-scroll-wheel-duration", &duration_ms,
+                "smooth-scroll-trackpad-settle", &settle_ms,
+                NULL);
+  vte_terminal_set_xfce_smooth_scroll_wheel (VTE_TERMINAL (screen->terminal), enabled,
+                                             lines, duration_ms, settle_ms);
+}
+#endif
 
 
 

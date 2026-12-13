@@ -8,6 +8,8 @@
 #include "terminal-tmux.h"
 
 #ifdef __linux__
+#include <sys/ioctl.h>
+
 typedef struct
 {
   GMainLoop *loop;
@@ -128,6 +130,34 @@ out:
   return socket;
 }
 #endif
+
+void
+terminal_tmux_set_wheel_step (pid_t client_pid, int pty_fd, guint tenths)
+{
+#if defined(__linux__) && defined(TIOCGPTN)
+  guint number;
+  g_autofree gchar *socket = client_socket (client_pid);
+  if (socket == NULL || ioctl (pty_fd, TIOCGPTN, &number) < 0)
+    return;
+
+  /* Only the opted-in local server can interpret these hidden values.
+   * Verify the PID and the slave tty together in the server's queue. */
+  g_autofree gchar *executable = g_strdup_printf ("/proc/%d/exe", (gint) client_pid);
+  g_autofree gchar *condition = g_strdup_printf (
+    "#{&&:#{==:#{@xfce-wheel-integration},1},"
+    "#{L:#{?#{&&:#{==:#{client_pid},%d},#{==:#{client_name},/dev/pts/%u}},1,}}}",
+    (gint) client_pid, number);
+  g_autofree gchar *rate = tenths == 0
+    ? g_strdup_printf ("setenv -gu TMUX_WHEEL_RATE_%u", number)
+    : g_strdup_printf ("setenv -gh TMUX_WHEEL_RATE_%u %u", number, tenths);
+  g_autofree gchar *command = g_strdup_printf (
+    "%s; setenv -gu TMUX_WHEEL_UP_%u; setenv -gu TMUX_WHEEL_DOWN_%u", rate, number, number);
+  const gchar *argv[] = { executable, "-N", "-S", socket, "if-shell", "-F", condition, command, NULL };
+  g_autofree gchar *result = query_command (argv);
+#else
+  (void) client_pid; (void) pty_fd; (void) tenths;
+#endif
+}
 
 pid_t
 terminal_tmux_pane_foreground_pid (pid_t client_pid)

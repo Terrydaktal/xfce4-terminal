@@ -5,6 +5,8 @@
 /artifacts/
 /subprojects/packagecache/
 /subprojects/vte-*/
+# The local VTE checkout can also be linked into the wrap directory.
+/subprojects/vte-0.84.1
 /subprojects/.wraplock
 /subprojects/fast_float.wrap
 /subprojects/simdutf.wrap

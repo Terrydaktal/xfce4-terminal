@@ -57,6 +57,16 @@ mouse_test = executable(
 
 test('terminal-mouse', mouse_test, timeout: 30)
 
+if get_option('patched-vte')
+  smooth_scroll_test = executable(
+    'test-terminal-smooth-scroll',
+    'test-terminal-smooth-scroll.c',
+    dependencies: [gtk, vte],
+  )
+  test('terminal-smooth-scroll', smooth_scroll_test,
+    env: {'GDK_SCALE': '1', 'GTK_THEME': 'Adwaita', 'NO_AT_BRIDGE': '1', 'GIO_USE_VFS': 'local'})
+endif
+
 context_menu_test = executable(
   'test-terminal-context-menu',
   'test-terminal-context-menu.c',

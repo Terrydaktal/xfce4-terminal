@@ -195,6 +195,114 @@ transform_combo_show_opacity_options (GBinding *binding,
 
 
 
+#ifdef HAVE_PRIVATE_VTE_SMOOTH_SCROLLING
+static GtkWidget *
+terminal_preferences_dialog_add_scroll_tuning (TerminalPreferences *preferences,
+                                               GtkGrid *grid,
+                                               gint row,
+                                               const gchar *property,
+                                               const gchar *title,
+                                               const gchar *tooltip,
+                                               gdouble minimum,
+                                               gdouble maximum,
+                                               gdouble step)
+{
+  GtkWidget *label;
+  GtkWidget *spin;
+
+  label = gtk_label_new_with_mnemonic (title);
+  gtk_label_set_xalign (GTK_LABEL (label), 0.0f);
+  gtk_grid_attach (grid, label, 0, row, 1, 1);
+
+  spin = gtk_spin_button_new_with_range (minimum, maximum, step);
+  gtk_spin_button_set_numeric (GTK_SPIN_BUTTON (spin), TRUE);
+  gtk_widget_set_halign (spin, GTK_ALIGN_START);
+  gtk_widget_set_tooltip_text (label, tooltip);
+  gtk_widget_set_tooltip_text (spin, tooltip);
+  gtk_label_set_mnemonic_widget (GTK_LABEL (label), spin);
+  terminal_gtk_label_set_a11y_relation (GTK_LABEL (label), spin);
+  g_object_bind_property (G_OBJECT (preferences), property,
+                          G_OBJECT (spin), "value",
+                          G_BINDING_BIDIRECTIONAL | G_BINDING_SYNC_CREATE);
+  g_object_bind_property (G_OBJECT (spin), "sensitive",
+                          G_OBJECT (label), "sensitive", G_BINDING_SYNC_CREATE);
+  gtk_grid_attach (grid, spin, 1, row, 1, 1);
+
+  return spin;
+}
+
+
+
+static void
+terminal_preferences_dialog_add_smooth_scrolling (TerminalPreferences *preferences,
+                                                  GtkGrid *controls)
+{
+  GtkGrid *output;
+  GtkGrid *wheel;
+  GtkWidget *button;
+  GtkWidget *spin;
+
+  gtk_grid_set_column_spacing (controls, 24);
+
+  output = g_object_new (GTK_TYPE_GRID, "column-spacing", 12, "row-spacing", 6,
+                         "margin-start", 12, NULL);
+  button = gtk_check_button_new_with_mnemonic (_("_Animate terminal output"));
+  gtk_widget_set_tooltip_text (button, _("Animate scrolling as new output moves terminal text up."));
+  g_object_bind_property (G_OBJECT (preferences), "smooth-scroll-output",
+                          G_OBJECT (button), "active",
+                          G_BINDING_BIDIRECTIONAL | G_BINDING_SYNC_CREATE);
+  g_object_bind_property (G_OBJECT (button), "active",
+                          G_OBJECT (output), "sensitive", G_BINDING_SYNC_CREATE);
+  gtk_grid_attach (controls, button, 0, 0, 1, 1);
+  gtk_grid_attach (controls, GTK_WIDGET (output), 0, 1, 1, 1);
+
+  terminal_preferences_dialog_add_scroll_tuning (preferences, output, 0,
+                                                 "smooth-scroll-output-acceleration", _("Acceleration _time (ms)"),
+                                                 _("Larger values make scrolling pick up speed more gradually."),
+                                                 20, 250, 1);
+  terminal_preferences_dialog_add_scroll_tuning (preferences, output, 1,
+                                                 "smooth-scroll-output-deceleration", _("_Deceleration time (ms)"),
+                                                 _("Larger values make scrolling slow to a stop more gradually."),
+                                                 20, 400, 1);
+  terminal_preferences_dialog_add_scroll_tuning (preferences, output, 2,
+                                                 "smooth-scroll-output-max-lag", _("Ma_ximum lag (rows)"),
+                                                 _("Limit how far the animation can fall behind continuous output. A single large redraw may temporarily exceed this limit."),
+                                                 1, 32, 1);
+
+  wheel = g_object_new (GTK_TYPE_GRID, "column-spacing", 12, "row-spacing", 6,
+                        "margin-start", 12, NULL);
+  button = gtk_check_button_new_with_mnemonic (_("Animate mouse wheel and touch_pad"));
+  gtk_widget_set_tooltip_text (button, _("Animate scrollback and wheel movements detected in applications such as tmux. Touchpad settling applies when kinetic scrolling is off."));
+  g_object_bind_property (G_OBJECT (preferences), "smooth-scroll-wheel",
+                          G_OBJECT (button), "active",
+                          G_BINDING_BIDIRECTIONAL | G_BINDING_SYNC_CREATE);
+  g_object_bind_property (G_OBJECT (button), "active",
+                          G_OBJECT (wheel), "sensitive", G_BINDING_SYNC_CREATE);
+  gtk_grid_attach (controls, button, 1, 0, 1, 1);
+  gtk_grid_attach (controls, GTK_WIDGET (wheel), 1, 1, 1, 1);
+
+  terminal_preferences_dialog_add_scroll_tuning (preferences, wheel, 0,
+                                                 "smooth-scroll-wheel-lines", _("Rows per wheel n_otch"),
+                                                 _("Set the rows per wheel notch in terminal scrollback and compatible local tmux sessions. Mouse-aware applications control their own scrolling."),
+                                                 0.5, 12.0, 0.1);
+  terminal_preferences_dialog_add_scroll_tuning (preferences, wheel, 1,
+                                                 "smooth-scroll-wheel-duration", _("Wheel animatio_n time (ms)"),
+                                                 _("Set how long a single wheel step takes. When scrolling quickly in applications such as tmux, the animation speeds up to keep pace."),
+                                                 50, 600, 1);
+  spin = terminal_preferences_dialog_add_scroll_tuning (preferences, wheel, 2,
+                                                        "smooth-scroll-trackpad-settle", _("Touchpad sett_le time (ms)"),
+                                                        _("Set how long touchpad scrolling takes to settle on a text row when kinetic scrolling is off."),
+                                                        20, 300, 1);
+  g_object_bind_property (G_OBJECT (preferences), "kinetic-scrolling",
+                          G_OBJECT (spin), "sensitive",
+                          G_BINDING_INVERT_BOOLEAN | G_BINDING_SYNC_CREATE);
+
+  gtk_widget_show_all (GTK_WIDGET (controls));
+}
+#endif
+
+
+
 static void
 terminal_preferences_dialog_init (TerminalPreferencesDialog *dialog)
 {
@@ -477,6 +585,10 @@ terminal_preferences_dialog_init (TerminalPreferencesDialog *dialog)
   gtk_grid_attach (GTK_GRID (grid), button, 0, row, 3, 1);
   gtk_widget_show (button);
 
+#ifdef HAVE_PRIVATE_VTE_SMOOTH_SCROLLING
+  terminal_preferences_dialog_new_section (&frame, &vbox, &grid, &label, &row, _("Smooth scrolling"));
+  terminal_preferences_dialog_add_smooth_scrolling (dialog->preferences, GTK_GRID (grid));
+#endif
 
   /* section: Cursor */
   terminal_preferences_dialog_new_section (&frame, &vbox, &grid, &label, &row, _("Cursor"));

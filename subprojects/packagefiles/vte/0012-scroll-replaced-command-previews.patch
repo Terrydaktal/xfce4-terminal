@@ -1,0 +1,75 @@
+diff --git a/src/vte.cc b/src/vte.cc
+--- a/src/vte.cc
++++ b/src/vte.cc
+@@ -4044,6 +4044,7 @@
+         int top{};
+         int bottom{};
+         int amount{};
++        bool preview{};
+ };
+ 
+ /* A mouse-aware application can repaint its entire viewport instead of
+@@ -4102,6 +4103,32 @@
+         return {};
+ }
+ 
++/* A live command can move into history with an updated heading while
++ * another takes its place. The repeated lines of the new command look
++ * fixed. Follow the old block's body across the heading change, requiring
++ * a blank between blocks and a separate stationary footer. */
++bool
++replaced_preview(RepaintRows const& before, RepaintRows const& after,
++                 int rows, int row, int amount) noexcept
++{
++        auto const source = row + amount;
++        auto const end = source + amount - 1;
++        if (amount < 4 || end + 2 >= rows || !row ||
++            after[row - 1] || after[source - 1] || before[source - 1] || after[end] ||
++            !after[row] || !before[source] || !after[source] || before[source] == after[row])
++                return false;
++
++        for (int i = source + 1; i < end; ++i)
++                if (!after[i] || !before[i] || before[i] != after[i - amount])
++                        return false;
++
++        int anchors = 0;
++        for (int i = end + 1; i < rows; ++i)
++                if (before[i] && before[i] == after[i] && ++anchors == 2)
++                        return true;
++        return false;
++}
++
+ RepaintScroll
+ repaint_scroll(RepaintRows const& before, RepaintRows const& after, int rows, int previous_bottom)
+ {
+@@ -4143,6 +4170,15 @@
+                                 continue;
+                         }
+ 
++                        if (start == top && distinct == repaint_min_distinct_rows &&
++                            replaced_preview(before, after, rows, row, amount)) {
++                                /* Repeated rows at the top may also belong to
++                                 * the overlap. Preserve any actual header. */
++                                while (start > 0 && after[start - 1] == before[start - 1 + amount])
++                                        --start;
++                                return {start, source + amount - 2, amount, true};
++                        }
++
+                         /* Blank lines between paragraphs support a match but
+                          * cannot establish one. Require distinct moving text
+                          * across at least half of a contiguous overlap. */
+@@ -10516,7 +10552,13 @@
+             move.bottom >= m_row_count / 2 &&
+             rect.y >= m_border.top + (move.bottom + 1 - move.amount) * m_cell_height)
+                 move.top = 0;
+-        if (move.amount && (!pending.amount ||
++        /* Direct terminals get a scroll command ending immediately above
++         * the live block. Include its separately repainted rows only when
++         * the old block reappears inside that exact scroll region. */
++        auto const history_only = move.preview && move.amount == pending.amount &&
++                rect.y == m_border.top + move.top * m_cell_height &&
++                rect.height == (move.bottom + 1 - move.amount - move.top) * m_cell_height;
++        if (move.amount && (history_only || !pending.amount ||
+                             (move.top == 0 && (pending.amount < 0 || m_live_scroll_pending_invalid)))) {
+                 pending = {};
+                 m_live_scroll_pending_invalid = false;
