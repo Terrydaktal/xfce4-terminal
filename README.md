@@ -23,45 +23,71 @@ gnome-terminal. Vte is probably not the fastest terminal emulation library on
 earth, but it's one of the best when it comes to Unicode support, and not to
 forget, it's actively developed.
 
-### Selecting Text During Live Output
+### Building with Private VTE
 
-The default build includes a private, pinned VTE 0.84.1 with a repair for text
-selection during streaming output. Upstream compared an unfinished mouse drag
-with the previous PRIMARY clipboard selection, so unrelated output could cancel
-the drag. The repair compares the active selection immediately before and after
-each input batch instead. Output continues while dragging; changes to the
-selected text still invalidate the selection. Clipboard ownership changes when
-the gesture finishes, as before.
-
-For local development, keep the VTE fork in a sibling checkout named `vte`.
-Edit the renderer there. Before the first Meson setup, run these commands from
-the XFCE Terminal checkout with the patched VTE sources present in `../vte`.
+The default build uses VTE 0.84.1 with the private patches listed
+in `subprojects/vte.wrap`. Meson downloads the checksummed archive for a Git
+checkout or source archive. Build and try it without installing over the
+system terminal or reusing an already-running server:
 
 ```sh
-ln -s ../../vte subprojects/vte-0.84.1
 meson setup build -Dpatched-vte=true
 meson compile -C build
+./build/terminal/xfce4-terminal --disable-server
+```
+
+For local development, keep the VTE fork in a sibling checkout named `vte`.
+Edit the renderer there. Before Meson setup, link it under the directory name
+listed in the wrap:
+
+```sh
+vte_directory=$(sed -n 's/^directory = //p' subprojects/vte.wrap)
+ln -s ../../vte "subprojects/$vte_directory"
 ```
 
 If Meson has already extracted a source directory at that path, preserve any
-local edits and move the directory aside before linking. For an existing build,
-use `meson setup --reconfigure build -Dpatched-vte=true`. The link is local
-and ignored by Git. Changes to VTE take effect after recompiling XFCE Terminal
-and starting a new terminal process.
-
-Without the link, `subprojects/vte.wrap` uses the pinned GNOME source archive
-and the patch series in `subprojects/packagefiles/vte/`. This fallback also
-applies to exported XFCE source snapshots. It does not include later changes
-from a developer's sibling checkout.
+local edits and move the directory aside before linking. Use a fresh build
+directory when switching sources so the previous build does not reuse stale
+objects. The link is local and ignored by Git. To test the patched archive instead
+of local edits, build without the link. Changes only affect new terminal processes.
 
 The build-tree executable loads its matching library using Meson's build RPATH.
 Installation places the library under `libdir/xfce4-terminal`, with an
 executable-scoped `$ORIGIN` RUNPATH. No `LD_LIBRARY_PATH` is exported into child
 shells, and the system VTE is unchanged. The executable requires a marker symbol
 from the patched library, so a missing private library cannot silently fall back
-to the unpatched system copy. `-Dpatched-vte=false` explicitly selects system VTE
-and omits this repair. Existing terminal processes retain their loaded library
-until they are restarted.
+to the unpatched system copy. `-Dpatched-vte=false` selects system VTE and omits
+the private scrolling, selection and HTML export features.
+
+### Smooth Scrolling
+
+Go to **Preferences -> General -> Smooth scrolling**. The two animations are
+independent and off by default:
+
+- **Animate terminal output** smooths text moving up as new output arrives.
+  Acceleration and deceleration control how the motion starts and stops.
+  **Maximum lag (rows)** limits how far the animation trails continuous output;
+  a single large redraw may briefly exceed the limit.
+- **Animate mouse wheel and touchpad** smooths manual scrolling. **Rows per
+  wheel notch** sets the scroll distance, and **Wheel animation time** sets the
+  duration of a single step. **Touchpad settle time** controls how quickly the
+  viewport settles on a row when kinetic scrolling is off.
+
+**Rows per wheel notch** also applies to history in compatible local tmux
+sessions configured with `@xfce-wheel-integration`. The terminal publishes the
+step on the first wheel event after the foreground job or the setting changes;
+ordinary notches do not run additional tmux commands. Mouse-aware applications
+still get the original wheel events. Turning wheel animation off restores the
+tmux server's default step. SSH, Mosh, and guest tmux sessions such as Pi Opsec
+keep their own scroll distance.
+
+### Selecting Text During Live Output
+
+In the private VTE build, ongoing output no longer cancels a drag just because
+it differs from the previous PRIMARY clipboard selection. VTE compares the
+active selection immediately before and after each input batch instead. Changes
+to the selected text still invalidate the drag. Clipboard ownership changes
+when the gesture finishes, as before.
 
 `meson test -C build --no-rebuild terminal-stream-selection` exercises real PTY
 output and mouse dragging on a private Xvfb display. It checks wheel scrolling,
@@ -488,13 +514,6 @@ guest. Other SSH/Mosh sessions keep normal VTE handling.
 The entire locally handled press/motion/release stays local, so no orphan mouse
 release reaches the application. No tmux configuration or server restart is needed;
 open a window using the rebuilt terminal to activate the change.
-
-When smooth wheel scrolling is enabled, **Rows per wheel notch** also controls
-history in local tmux sessions configured with `@xfce-wheel-integration`.
-The terminal sends the step to the attached client on the first wheel event
-after a foreground job or setting changes. Subsequent notches require no
-additional tmux process. Disabling smooth wheel scrolling restores the server's
-default step. Mouse-aware applications still receive the original wheel events.
 
 `test-terminal-context-menu` uses a real widget and private tmux/PTY fixtures to
 check shell, application, Shift, history-selection and Pi-opsec routing under Xvfb.
