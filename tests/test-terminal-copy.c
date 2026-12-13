@@ -1206,31 +1206,88 @@ close_link_menu (gpointer menu)
   return G_SOURCE_REMOVE;
 }
 
+typedef struct
+{
+  gboolean seen;
+  const gchar *copy_label;
+  const gchar *copy_text;
+  const gchar *open_label;
+} LinkMenuInspection;
+
 static gboolean
 inspect_link_menu (GSignalInvocationHint *hint, guint n_values,
                    const GValue *values, gpointer data)
 {
   GtkWidget *menu = g_value_get_object (&values[0]);
-  gboolean *seen = data;
+  LinkMenuInspection *inspection = data;
 
   if (GTK_IS_MENU (menu))
     {
       GList *items = gtk_container_get_children (GTK_CONTAINER (menu));
       assert_window_menu_header (menu);
-      g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 3)), ==, "Open Link");
-      g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 4)), ==, "Copy Link Address");
-      g_assert_true (GTK_IS_SEPARATOR_MENU_ITEM (g_list_nth_data (items, 5)));
+      g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 5)), ==, inspection->open_label);
+      g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 6)), ==, "Open _Tab");
+      g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 7)), ==, "Open T_erminal");
+      g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 8)), ==, "_Open File Manager Here");
+      g_assert_true (GTK_IS_SEPARATOR_MENU_ITEM (g_list_nth_data (items, 9)));
+      g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 10)), ==, "_Copy");
+      g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 11)), ==, "Copy as _HTML");
+      GtkWidget *copy = g_list_nth_data (items, 12);
+      g_assert_cmpstr (gtk_menu_item_get_label (GTK_MENU_ITEM (copy)), ==, inspection->copy_label);
+      g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 13)), ==, "Copy All Scrollback");
+      GtkWidget *image = NULL;
+      const gchar *icon_name = NULL;
+      find_menu_image (copy, &image);
+      g_assert_true (GTK_IS_IMAGE (image));
+      g_assert_true (gtk_widget_get_visible (image));
+      gtk_image_get_icon_name (GTK_IMAGE (image), &icon_name, NULL);
+      g_assert_cmpstr (icon_name, ==, "edit-copy");
+      image = NULL;
+      find_menu_image (g_list_nth_data (items, 5), &image);
+      g_assert_true (GTK_IS_IMAGE (image));
+      g_assert_true (gtk_widget_get_visible (image));
+      gtk_image_get_icon_name (GTK_IMAGE (image), &icon_name, NULL);
+      g_assert_cmpstr (icon_name, ==, g_str_equal (inspection->open_label, "Compose Email") ? "mail-message-new" : "document-open");
+      GtkWidget *paste_selection = NULL;
+      for (GList *item = items; item != NULL; item = item->next)
+        if (g_strcmp0 (gtk_menu_item_get_label (item->data), "Paste _Selection") == 0)
+          paste_selection = item->data;
+      g_assert_nonnull (paste_selection);
+      image = NULL;
+      find_menu_image (paste_selection, &image);
+      g_assert_true (GTK_IS_IMAGE (image));
+      g_assert_true (gtk_widget_get_visible (image));
+      gtk_image_get_icon_name (GTK_IMAGE (image), &icon_name, NULL);
+      g_assert_cmpstr (icon_name, ==, "edit-paste");
+      gtk_menu_item_activate (GTK_MENU_ITEM (copy));
+      gchar *text = gtk_clipboard_wait_for_text (gtk_clipboard_get (GDK_SELECTION_CLIPBOARD));
+      g_assert_cmpstr (text, ==, inspection->copy_text);
+      g_free (text);
       g_list_free (items);
-      *seen = TRUE;
+      inspection->seen = TRUE;
       g_idle_add (close_link_menu, menu);
     }
   return TRUE;
 }
 
 static void
-link_context_menu_order (Fixture *fixture, gconstpointer data G_GNUC_UNUSED)
+setup_link_menu (Fixture *fixture, gconstpointer data G_GNUC_UNUSED)
 {
-  gboolean seen = FALSE;
+  setup_window (fixture, NULL);
+}
+
+static void
+link_context_menu_order (Fixture *fixture, gconstpointer data)
+{
+  const gint kind = GPOINTER_TO_INT (data);
+  const gchar *uris[] = { "https://example.com/test", "file:///etc/hosts", "mailto:test@example.com" };
+  const gchar *labels[] = { "Copy Link Address", "Copy Path", "Copy Email Address" };
+  const gchar *texts[] = { "https://example.com/test", "/etc/hosts", "test@example.com" };
+  LinkMenuInspection inspection = { FALSE, labels[kind], texts[kind], kind == 2 ? "Compose Email" : "Open Link" };
+  GtkSettings *settings = gtk_widget_get_settings (fixture->widget);
+  gboolean menu_images;
+  g_object_get (settings, "gtk-menu-images", &menu_images, NULL);
+  g_object_set (settings, "gtk-menu-images", FALSE, NULL);
   GtkBorder padding;
   GdkWindow *window = gtk_widget_get_window (fixture->widget);
   GdkDevice *pointer = gdk_seat_get_pointer (gdk_display_get_default_seat (gdk_window_get_display (window)));
@@ -1250,11 +1307,13 @@ link_context_menu_order (Fixture *fixture, gconstpointer data G_GNUC_UNUSED)
 
   g_object_set (fixture->preferences, "misc-right-click-action", TERMINAL_RIGHT_CLICK_ACTION_CONTEXT_MENU,
                 "misc-hyperlink-open-button", 1u, "misc-hyperlinks-enabled", TRUE, NULL);
-  vte_terminal_feed (fixture->terminal, "\033[2J\033[H\033]8;;https://example.com/test\033\\example\033]8;;\033\\", -1);
+  gchar *content = g_strdup_printf ("\033[2J\033[H\033]8;;%s\033\\example\033]8;;\033\\", uris[kind]);
+  vte_terminal_feed (fixture->terminal, content, -1);
+  g_free (content);
   settle ();
   gtk_style_context_get_padding (gtk_widget_get_style_context (fixture->widget), GTK_STATE_FLAG_NORMAL, &padding);
   guint show_signal = g_signal_lookup ("show", GTK_TYPE_WIDGET);
-  gulong hook = g_signal_add_emission_hook (show_signal, 0, inspect_link_menu, &seen, NULL);
+  gulong hook = g_signal_add_emission_hook (show_signal, 0, inspect_link_menu, &inspection, NULL);
   for (guint release = 0; release < 2; release++)
     {
       GdkEvent *event = gdk_event_new (release ? GDK_BUTTON_RELEASE : GDK_BUTTON_PRESS);
@@ -1268,7 +1327,8 @@ link_context_menu_order (Fixture *fixture, gconstpointer data G_GNUC_UNUSED)
       gdk_event_free (event);
     }
   g_signal_remove_emission_hook (show_signal, hook);
-  g_assert_true (seen);
+  g_assert_true (inspection.seen);
+  g_object_set (settings, "gtk-menu-images", menu_images, NULL);
 }
 
 static void
@@ -1381,7 +1441,9 @@ main (int argc, char **argv)
   terminal_update_register_tests (build_candidate);
   terminal_launching_register_tests ();
   g_test_add ("/terminal/menu/show-info", Fixture, NULL, setup_window, show_info_context_menu, teardown);
-  g_test_add ("/terminal/menu/link-section-order", Fixture, NULL, setup_window, link_context_menu_order, teardown);
+  g_test_add ("/terminal/menu/link-section-order", Fixture, NULL, setup_link_menu, link_context_menu_order, teardown);
+  g_test_add ("/terminal/menu/path-copy-section-order", Fixture, GINT_TO_POINTER (1), setup_link_menu, link_context_menu_order, teardown);
+  g_test_add ("/terminal/menu/email-copy-section-order", Fixture, GINT_TO_POINTER (2), setup_link_menu, link_context_menu_order, teardown);
   g_test_add_func ("/terminal/title/active-application-build", window_application_title);
   g_test_add ("/terminal/update/context-menu", Fixture, NULL, setup_window, update_context_menu, teardown);
   g_test_add ("/terminal/update/context-menu-with-launcher", Fixture, GINT_TO_POINTER (TRUE), setup_window, update_context_menu, teardown);

@@ -169,6 +169,16 @@ check_listing_boundaries (Fixture *fixture, const gchar *kind, const gchar *pane
   g_free (directory);
 }
 
+static const gchar *
+wrapped_spaced_path (const gchar *kind)
+{
+  if (g_strcmp0 (kind, "wrapped-spaced-directory") == 0)
+    return "Music/Album Covers";
+  if (g_strcmp0 (kind, "wrapped-spaced-file") == 0)
+    return "Music/Album Covers/Cover sources.tsv";
+  return NULL;
+}
+
 static void
 links_through_tmux (Fixture *fixture, gconstpointer data)
 {
@@ -181,7 +191,8 @@ links_through_tmux (Fixture *fixture, gconstpointer data)
   gchar *html = g_build_filename (exports, "VOLUME.html", NULL);
   gchar *hash_filename = g_build_filename (exports, "VOLUME.html#combination_922", NULL);
   gchar *target = g_build_filename (pane, "link file.txt", NULL);
-  gchar *plain = g_build_filename (pane, "source.txt", NULL);
+  gboolean literal_line_reference = g_strcmp0 (kind, "literal-line-reference-native") == 0;
+  gchar *plain = g_build_filename (pane, literal_line_reference ? "source.txt:46:2" : "source.txt", NULL);
   gboolean pi = g_str_has_prefix (kind, "pi-");
   gboolean editor = g_str_has_prefix (kind, "editor-");
   gboolean wrapper = g_str_has_prefix (kind, "pi-wrapper") || g_str_has_prefix (kind, "editor-wrapper");
@@ -212,9 +223,14 @@ links_through_tmux (Fixture *fixture, gconstpointer data)
   gboolean literal_hash = strstr (kind, "hash-filename") != NULL;
   gboolean selected = g_strcmp0 (kind, "selected-fragment") == 0;
   gboolean wrapped = g_str_has_prefix (kind, "wrapped-");
+  gboolean padded = g_strcmp0 (kind, "wrapped-padded-native") == 0;
+  gboolean line_reference = g_str_has_suffix (kind, "line-reference-native");
+  const gchar *spaced_path = wrapped_spaced_path (kind);
   gboolean hyphen = g_str_has_prefix (kind, "wrapped-hyphen-");
   gboolean hyphen_top = g_strcmp0 (kind, "wrapped-hyphen-top") == 0;
   gboolean native = g_strcmp0 (kind, "wrapped-native") == 0
+                    || padded || line_reference
+                    || spaced_path != NULL || g_strcmp0 (kind, "missing-spaced-denied") == 0
                     || g_strcmp0 (kind, "wrapped-hyphen-native") == 0
                     || g_strcmp0 (kind, "pi-wrapper-native") == 0
                     || g_strcmp0 (kind, "editor-wrapper-native") == 0;
@@ -225,6 +241,10 @@ links_through_tmux (Fixture *fixture, gconstpointer data)
     native = TRUE;
   gdouble click_column = pi ? 10.5 : hyphen_top ? 113.5 : wrapped ? separate ? 58.5 : 8.5 : selected ? 55.5 : 3.5;
   gdouble click_row = wrapped && !hyphen_top ? 1.5 : 0.5;
+  if (spaced_path != NULL)
+    click_column = 13.5;
+  if (line_reference)
+    click_column = strlen ("(./source.txt:46:") + 0.5;
   if (listing)
     {
       click_column = strlen (listing_prefix) + 3.5;
@@ -256,6 +276,12 @@ links_through_tmux (Fixture *fixture, gconstpointer data)
     g_assert_true (g_file_set_contents (hash_filename, "<!doctype html>literal hash filename\n", -1, NULL));
   g_assert_true (g_file_set_contents (target, "file for hyperlink test\n", -1, NULL));
   g_assert_true (g_file_set_contents (plain, "file for plain path test\n", -1, NULL));
+  if (literal_line_reference)
+    {
+      gchar *base_path = g_build_filename (pane, "source.txt", NULL);
+      g_assert_true (g_file_set_contents (base_path, "a different file\n", -1, NULL));
+      g_free (base_path);
+    }
   g_assert_cmpint (symlink (self, program), ==, 0);
   if (g_strcmp0 (program, other) != 0)
     g_assert_cmpint (symlink (self, other), ==, 0);
@@ -273,6 +299,13 @@ links_through_tmux (Fixture *fixture, gconstpointer data)
   g_assert_no_error (error);
   g_assert_true (g_app_info_set_as_default_for_type (handler, "application/vnd.sqlite3", &error));
   g_assert_no_error (error);
+  if (spaced_path != NULL)
+    {
+      g_assert_true (g_app_info_set_as_default_for_type (handler, "inode/directory", &error));
+      g_assert_no_error (error);
+      g_assert_true (g_app_info_set_as_default_for_type (handler, "text/tab-separated-values", &error));
+      g_assert_no_error (error);
+    }
   g_object_set (fixture->preferences,
                 "misc-prefer-mouse-selection", listing,
                 "misc-highlight-urls", TRUE,
@@ -397,14 +430,16 @@ links_through_tmux (Fixture *fixture, gconstpointer data)
       if (background)
         g_assert_cmpint (getpgid (background_child), !=, terminal_tmux_pane_foreground_pid (child));
     }
-  if (wrapped && !g_str_has_suffix (kind, "-click"))
+  if ((wrapped && !g_str_has_suffix (kind, "-click")) || line_reference)
     {
       gboolean motion = g_strcmp0 (kind, "wrapped-motion") == 0;
       GdkEvent *event = pointer_event_at (fixture, GDK_ENTER_NOTIFY, 0,
                                          motion ? 150.5 : click_column, motion ? 3.5 : click_row);
       gchar *match;
       gchar *full_path = hyphen ? g_strdup ("artifacts/anatomy-\n  tree-toggle-audit/verification-summary.json")
-                               : g_strdup_printf ("%s/\n    database/telegram_backup.fragments-v7.txt", pane);
+                               : line_reference ? g_strdup ("./source.txt:46:2")
+                               : spaced_path != NULL ? g_strdup_printf ("%s/\n%s", pane, spaced_path)
+                               : g_strdup_printf ("%s/%s\n    database/telegram_backup.fragments-v7.txt", pane, padded ? " " : "");
       gint tag;
 
       /* No preceding query or hover over row zero may prime VTE's match cache. */
@@ -469,10 +504,11 @@ links_through_tmux (Fixture *fixture, gconstpointer data)
   if (pi)
     selected_path = database;
   gchar *wrapped_target = wrapped ? g_build_filename (pane, "database", "telegram_backup.fragments-v7.txt", NULL) : NULL;
-  if (hyphen)
+  if (hyphen || spaced_path != NULL)
     {
       g_free (wrapped_target);
-      wrapped_target = g_build_filename (pane, "artifacts", "anatomy-tree-toggle-audit", "verification-summary.json", NULL);
+      wrapped_target = hyphen ? g_build_filename (pane, "artifacts", "anatomy-tree-toggle-audit", "verification-summary.json", NULL)
+                              : g_build_filename (pane, spaced_path, NULL);
     }
   if (wrapped && !separate && !wrapped_osc8)
     selected_path = wrapped_target;
@@ -615,6 +651,24 @@ main (int argc, char **argv)
         }
       else if (g_strcmp0 (argv[3], "absolute") == 0)
         output = g_strdup_printf ("\033[H\033[2J%s/source.txt\r\nLINK-READY", argv[2]);
+      else if (g_strcmp0 (argv[3], "missing-spaced-denied") == 0)
+        output = g_strdup_printf ("\033[H\033[2J(%s/source.txt --flag)\r\nLINK-READY", argv[2]);
+      else if (wrapped_spaced_path (argv[3]) != NULL)
+        {
+          const gchar *tail = wrapped_spaced_path (argv[3]);
+          gchar *directory = g_build_filename (argv[2], "Music", "Album Covers", NULL);
+          if (g_mkdir_with_parents (directory, 0700) != 0)
+            return 1;
+          if (g_str_has_suffix (tail, ".tsv"))
+            {
+              gchar *file = g_build_filename (argv[2], tail, NULL);
+              if (!g_file_set_contents (file, "cover\tsource\n", -1, NULL))
+                return 1;
+              g_free (file);
+            }
+          output = g_strdup_printf ("\033[H\033[2JSaved (%s/\r\n%s), then stopped.\r\nLINK-READY", argv[2], tail);
+          g_free (directory);
+        }
       else if (g_str_has_prefix (argv[3], "wrapped-hyphen-"))
         {
           gchar *directory = g_build_filename (argv[2], "artifacts", "anatomy-tree-toggle-audit", NULL);
@@ -640,14 +694,17 @@ main (int argc, char **argv)
               g_free (tail_uri);
             }
           else
-            output = g_strdup_printf ("\033[H\033[2J%sRepaired database (%s/\r\n    database/telegram_backup.fragments-v7.txt): %s\r\nLINK-READY",
+            output = g_strdup_printf ("\033[H\033[2J%sRepaired database (%s/%s\r\n    database/telegram_backup.fragments-v7.txt): %s\r\nLINK-READY",
                                       g_strcmp0 (argv[3], "wrapped-wide") == 0 ? "\xe7\x95\x8c" "e\xcc\x81 " : "",
-                                      argv[2], g_strcmp0 (argv[3], "wrapped-separate") == 0 ? "then ./source.txt" : "enter this path in");
+                                      argv[2], g_strcmp0 (argv[3], "wrapped-padded-native") == 0 ? " " : "",
+                                      g_strcmp0 (argv[3], "wrapped-separate") == 0 ? "then ./source.txt" : "enter this path in");
           g_free (file);
           g_free (directory);
         }
       else if (g_strcmp0 (argv[3], "parenthesized") == 0)
         output = g_strdup ("\033[H\033[2J(exports/EXACT_ITEM_COUNT.html)\r\nLINK-READY");
+      else if (g_str_has_suffix (argv[3], "line-reference-native"))
+        output = g_strdup ("\033[H\033[2J(./source.txt:46:2)\r\nLINK-READY");
       else if (g_strcmp0 (argv[3], "osc8-fragment") == 0
                || g_strcmp0 (argv[3], "osc8-hash-filename") == 0)
         {
@@ -692,6 +749,12 @@ main (int argc, char **argv)
   g_test_add ("/links/tmux/wrapped-click", Fixture, "wrapped-click", setup, links_through_tmux, teardown);
   g_test_add ("/links/tmux/wrapped-motion", Fixture, "wrapped-motion", setup, links_through_tmux, teardown);
   g_test_add ("/links/native/wrapped-hover", Fixture, "wrapped-native", setup, links_through_tmux, teardown);
+  g_test_add ("/links/native/wrapped-padded", Fixture, "wrapped-padded-native", setup, links_through_tmux, teardown);
+  g_test_add ("/links/native/line-reference", Fixture, "line-reference-native", setup, links_through_tmux, teardown);
+  g_test_add ("/links/native/literal-line-reference", Fixture, "literal-line-reference-native", setup, links_through_tmux, teardown);
+  g_test_add ("/links/native/wrapped-spaced-directory", Fixture, "wrapped-spaced-directory", setup, links_through_tmux, teardown);
+  g_test_add ("/links/native/wrapped-spaced-file", Fixture, "wrapped-spaced-file", setup, links_through_tmux, teardown);
+  g_test_add ("/links/native/missing-spaced-path", Fixture, "missing-spaced-denied", setup, links_through_tmux, teardown);
   g_test_add ("/links/tmux/wrapped-wide", Fixture, "wrapped-wide", setup, links_through_tmux, teardown);
   g_test_add ("/links/tmux/wrapped-osc8", Fixture, "wrapped-osc8", setup, links_through_tmux, teardown);
   g_test_add ("/links/tmux/wrapped-separate", Fixture, "wrapped-separate", setup, links_through_tmux, teardown);

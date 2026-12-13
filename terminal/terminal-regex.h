@@ -162,9 +162,9 @@
 
 /*
  * Candidate local paths. The result is validated against the terminal's
- * current working directory before it becomes an actionable hyperlink. Paths
- * with spaces must be quoted or supplied as OSC 8 hyperlinks; accepting
- * unquoted spaces would merge paths with following command arguments.
+ * current working directory before it becomes an actionable hyperlink. Spaces
+ * are accepted in quoted paths and in rooted paths delimited by parentheses.
+ * Outside delimiters, a space can separate a path from command arguments.
  *
  * Accept a row boundary after '/' or a hyphen inside a slashed path. Keep the
  * hyphen: applications can wrap at it without inserting a new path character.
@@ -177,14 +177,24 @@
 #define FILE_PATH_COMPONENT "(?: " FILE_PATH_CHARS "++ | (?&FILE_PATH_PAREN) )+"
 #define FILE_PATH_COMPONENT_NONGREEDY "(?: " FILE_PATH_CHARS " | (?&FILE_PATH_PAREN) )+?"
 #define FILE_PATH_WRAPPED_COMPONENT "(?: " FILE_PATH_CHARS "++ | (?&FILE_PATH_PAREN) | (?<= - ) " PATH_ROW_BREAK " [[:blank:]]* (?= " FILE_PATH_CHARS " ) )+"
-#define FILE_PATH_SEPARATOR "(?: / (?: " PATH_ROW_BREAK " [[:blank:]]* )? )"
-#define FILE_PATH_SLASHED "(?: (?: " FILE_PATH_SEPARATOR " | ~ " FILE_PATH_SEPARATOR " | \\.{1,2} " FILE_PATH_SEPARATOR " ) " FILE_PATH_WRAPPED_COMPONENT " (?: " FILE_PATH_SEPARATOR " " FILE_PATH_WRAPPED_COMPONENT " )* (?: " FILE_PATH_SEPARATOR " )? | (?: " FILE_PATH_WRAPPED_COMPONENT " " FILE_PATH_SEPARATOR " )+ (?: " FILE_PATH_WRAPPED_COMPONENT " )? )"
+#define FILE_PATH_SEPARATOR "(?: / (?: [[:blank:]]*+ " PATH_ROW_BREAK " [[:blank:]]* )? )"
+#define FILE_PATH_ROOT "(?: " FILE_PATH_SEPARATOR " | ~ " FILE_PATH_SEPARATOR " | \\.{1,2} " FILE_PATH_SEPARATOR " )"
+#define FILE_PATH_SLASHED "(?: " FILE_PATH_ROOT " " FILE_PATH_WRAPPED_COMPONENT " (?: " FILE_PATH_SEPARATOR " " FILE_PATH_WRAPPED_COMPONENT " )* (?: " FILE_PATH_SEPARATOR " )? | (?: " FILE_PATH_WRAPPED_COMPONENT " " FILE_PATH_SEPARATOR " )+ (?: " FILE_PATH_WRAPPED_COMPONENT " )? )"
+#define FILE_PATH_SPACED_COMPONENT FILE_PATH_WRAPPED_COMPONENT " (?: [ ]++ " FILE_PATH_WRAPPED_COMPONENT " )*"
+#define FILE_PATH_SPACED_ROOTED FILE_PATH_ROOT " " FILE_PATH_SPACED_COMPONENT " (?: " FILE_PATH_SEPARATOR " " FILE_PATH_SPACED_COMPONENT " )* (?: " FILE_PATH_SEPARATOR " )?"
 /* Keep an anchor with its path, including inside prose/tool parentheses. */
 #define FILE_PATH_FRAGMENT "(?: \\# [-[:alnum:]_~.+@%:/?&=#]* )?"
+#define FILE_PATH_ANNOTATION "(?: : [0-9]++ (?: : [0-9]++ )? (?! [[:alnum:]_/:] ) | " FILE_PATH_FRAGMENT " )"
 /* A final ')' is treated as surrounding prose. This intentionally favors
  * incomplete-bracket text over a path whose final filename character is ')'.
  * Parentheses inside a path remain part of FILE_PATH_COMPONENT. */
 #define FILE_PATH_END "(?: (?= \\) ) | (?<! \\) ) (?! \\( | [[:alnum:]_./~@#-] ) )"
-#define REGEX_FILE_PATH "(?x: (?(DEFINE) " FILE_PATH_PAREN_DEF " ) (?<![-[:alnum:]_./~@#(]) (?: [[:alpha:]_][[:alnum:]_-]* \\( \\K " FILE_PATH_SLASHED " " FILE_PATH_FRAGMENT " (?= \\) ) | \\( \\K " FILE_PATH_SLASHED " " FILE_PATH_FRAGMENT " (?= \\) ) | \" (?: / | ~/ | \\.{1,2}/ ) [^[:cntrl:]\"]+ \" | ' (?: / | ~/ | \\.{1,2}/ ) [^[:cntrl:]']+ ' | " FILE_PATH_SLASHED " " FILE_PATH_FRAGMENT " | \\. (?=" FILE_PATH_CHARS "*[[:alpha:]_]) " FILE_PATH_COMPONENT " " FILE_PATH_FRAGMENT " | (?: Makefile | GNUmakefile | Dockerfile | Containerfile | Jenkinsfile | Procfile | README | LICENSE | CHANGELOG | Kconfig | configure | meson\\.build ) " FILE_PATH_FRAGMENT " | (?=" FILE_PATH_CHARS "*[[:alpha:]_]) " FILE_PATH_COMPONENT_NONGREEDY " \\. " FILE_PATH_COMPONENT_NONGREEDY " " FILE_PATH_FRAGMENT " ) " FILE_PATH_END " )"
+#define REGEX_FILE_PATH "(?x: (?(DEFINE) " FILE_PATH_PAREN_DEF " ) (?<![-[:alnum:]_./~@#(]) (?: " \
+                        "[[:alpha:]_][[:alnum:]_-]* \\( \\K " FILE_PATH_SLASHED " " FILE_PATH_ANNOTATION " (?= \\) ) | " \
+                        "\\( \\K (?: " FILE_PATH_SLASHED " | " FILE_PATH_SPACED_ROOTED " ) " FILE_PATH_ANNOTATION " (?= \\) ) | " \
+                        "\" (?: / | ~/ | \\.{1,2}/ ) [^[:cntrl:]\"]+ \" | ' (?: / | ~/ | \\.{1,2}/ ) [^[:cntrl:]']+ ' | " \
+                        FILE_PATH_SLASHED " " FILE_PATH_ANNOTATION " | \\. (?=" FILE_PATH_CHARS "*[[:alpha:]_]) " FILE_PATH_COMPONENT " " FILE_PATH_ANNOTATION " | " \
+                        "(?: Makefile | GNUmakefile | Dockerfile | Containerfile | Jenkinsfile | Procfile | README | LICENSE | CHANGELOG | Kconfig | configure | meson\\.build ) " FILE_PATH_ANNOTATION " | " \
+                        "(?=" FILE_PATH_CHARS "*[[:alpha:]_]) " FILE_PATH_COMPONENT_NONGREEDY " \\. " FILE_PATH_COMPONENT_NONGREEDY " " FILE_PATH_ANNOTATION " ) " FILE_PATH_END " )"
 
 #endif /* !TERMINAL_REGEX_H */

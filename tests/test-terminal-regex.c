@@ -82,7 +82,7 @@ test_listing_boundaries (void)
     "prw-------", "srwxrwxrwx", "drwxr-xr-x+", "drwxr-xr-x.", "drwxr-xr-x@",
     "-rwsr-Sr-T", "-rwxrwxrwt",
   };
-  const gchar *breaks[] = { "\n", "\r\n", "\n    ", "\r\n\t" };
+  const gchar *breaks[] = { "\n", "\r\n", "\n    ", "\r\n\t", " \n    " };
   const gchar *patterns[] = { REGEX_FILE_PATH, REGEX_URL_FILE, REGEX_URL_AS_IS };
   const gchar *prefixes[] = { "", "file:///tmp/", "https://example.com/" };
 
@@ -187,6 +187,63 @@ test_file_path_hyphen_wrapping (void)
 }
 
 static void
+test_file_path_parenthesized_spaces (void)
+{
+  pcre2_code *code = compile_pattern (REGEX_FILE_PATH);
+  const gchar *cases[] = {
+    "/home/lewis/Desktop/\nMusic/Album Covers",
+    "/\r\n  home/lewis/Desktop/Music/Album Covers/Cover sources.tsv",
+    "~/Desktop/Music/Album Covers",
+    "./Music/Album  Covers/",
+    "../Music/Album Covers/Cover sources.tsv#notes",
+  };
+  PCRE2_SIZE start, end;
+
+  for (guint i = 0; i < G_N_ELEMENTS (cases); i++)
+    {
+      gchar *text = g_strdup_printf ("Saved (%s), then stopped.", cases[i]);
+      g_assert_cmpint (match (code, text, &start, &end), >=, 0);
+      g_assert_cmpuint (start, ==, strlen ("Saved ("));
+      g_assert_cmpuint (end - start, ==, strlen (cases[i]));
+      g_free (text);
+    }
+
+  g_assert_cmpint (match (code, "/home/lewis/Dev/fuzzy-rank diff --stat -- src/token_match.rs", &start, &end), >=, 0);
+  g_assert_cmpuint (start, ==, 0);
+  g_assert_cmpuint (end, ==, strlen ("/home/lewis/Dev/fuzzy-rank"));
+  pcre2_code_free (code);
+}
+
+static void
+test_file_path_line_references (void)
+{
+  pcre2_code *code = compile_pattern (REGEX_FILE_PATH);
+  const gchar *cases[] = {
+    "/home/lewis/Dev/pi-session-search/docs/SESSION_SEARCH.md:46",
+    "/home/lewis/Dev/aibackman/README.md:248",
+    "docs/ARCHIVE_SEARCH.md:673",
+    "./src/lib.rs:46:2",
+    "/home/lewis/Dev/tgbackman/crates/telegram-archive-reader/src/ \n    lib.rs",
+    "./src/ \t\r\n    lib.rs:46",
+  };
+  PCRE2_SIZE start, end;
+
+  for (guint i = 0; i < G_N_ELEMENTS (cases); i++)
+    {
+      gchar *text = g_strdup_printf ("See (%s).", cases[i]);
+      g_assert_cmpint (match (code, text, &start, &end), >=, 0);
+      g_assert_cmpuint (start, ==, strlen ("See ("));
+      g_assert_cmpuint (end - start, ==, strlen (cases[i]));
+      g_free (text);
+    }
+
+  g_assert_cmpint (match (code, "src/lib.rs:460x", &start, &end), >=, 0);
+  g_assert_cmpuint (start, ==, 0);
+  g_assert_cmpuint (end, ==, strlen ("src/lib.rs"));
+  pcre2_code_free (code);
+}
+
+static void
 test_file_path_boundaries (void)
 {
   pcre2_code *code = compile_pattern (REGEX_FILE_PATH);
@@ -262,6 +319,8 @@ main (int argc,
   g_test_add_func ("/regex/url/wrapped-boundary", test_url_wrapping);
   g_test_add_func ("/regex/path/boundaries", test_file_path_boundaries);
   g_test_add_func ("/regex/path/hyphen-wrapping", test_file_path_hyphen_wrapping);
+  g_test_add_func ("/regex/path/parenthesized-spaces", test_file_path_parenthesized_spaces);
+  g_test_add_func ("/regex/path/line-references", test_file_path_line_references);
   g_test_add_func ("/regex/path/listing-boundaries", test_listing_boundaries);
   g_test_add_func ("/regex/path/permission-like-components", test_permission_like_path_components);
   g_test_add_func ("/regex/path/fragments", test_file_path_fragments);

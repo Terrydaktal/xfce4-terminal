@@ -342,11 +342,16 @@ during output, ordinary typing or pointer movement. VTE's regex underlining
 is independent of this click-time policy.
 
 Local paths can continue across rows after a slash or a hyphen in a slashed
-path, including indented continuations. A row beginning with a complete Unix
+path, including indented continuations and padding after a slash before the
+row break. A row beginning with a complete Unix
 permission token such as `drwxr-xr-x` is treated as a separate listing entry,
 not a continuation of the preceding directory. This also applies to displayed
 `file://` and other URI matches, without changing explicit OSC 8 targets.
 Relative directory labels such as `.debug/` are recognized on their own.
+Parenthesized rooted paths such as `(/home/lewis/Music/Album Covers)` can include
+spaces and span rows. Clicking requires the full path to exist.
+Line references such as `docs/README.md:46` and `src/lib.rs:46:2` underline the
+suffix and open the underlying file if no literal filename matches.
 The boundary guard uses only the displayed text, without filesystem or process
 lookups during hover.
 

@@ -180,7 +180,7 @@ terminal_widget_open_parent_selection_uri (TerminalWidget *widget,
 static gchar *
 terminal_widget_candidate_to_path (TerminalWidget *widget,
                                    const gchar *candidate,
-                                   gboolean require_allowlist);
+                                   gboolean auto_detected);
 static gchar *
 terminal_widget_normalize_path_candidate (const gchar *candidate,
                                           gboolean *was_wrapped);
@@ -193,12 +193,12 @@ static gboolean
 terminal_widget_open_path_candidate (TerminalWidget *widget,
                                      const gchar *candidate,
                                      guint32 event_time,
-                                     gboolean require_allowlist);
+                                     gboolean auto_detected);
 static gboolean
 terminal_widget_open_parent_path_candidate (TerminalWidget *widget,
                                             const gchar *candidate,
                                             guint32 event_time,
-                                            gboolean require_allowlist);
+                                            gboolean auto_detected);
 static gboolean
 terminal_widget_open_pcmanfm_selection_uri (GtkWindow *window,
                                             const gchar *uri,
@@ -862,7 +862,8 @@ terminal_widget_context_menu (TerminalWidget *widget,
   GtkWidget *menu = NULL;
   GtkWidget *item_copy = NULL;
   GtkWidget *item_open = NULL;
-  GtkWidget *item_separator = NULL;
+  const gchar *copy_label;
+  const gchar *open_label = NULL;
   GList *children;
   gint link_position;
   guint id;
@@ -878,49 +879,50 @@ terminal_widget_context_menu (TerminalWidget *widget,
   link = terminal_widget_get_link (widget, (GdkEvent *) event);
   if (G_UNLIKELY (link.uri != NULL))
     {
-      /* Keep the window actions above the link-specific section. */
-      children = gtk_container_get_children (GTK_CONTAINER (menu));
-      item_separator = g_list_nth_data (children, link_position);
-      if (!GTK_IS_SEPARATOR_MENU_ITEM (item_separator))
-        {
-          item_separator = gtk_separator_menu_item_new ();
-          gtk_menu_shell_insert (GTK_MENU_SHELL (menu), item_separator, link_position);
-        }
-      else
-        item_separator = NULL;
-      g_list_free (children);
-
       /* create menu items with appropriate labels */
       if (link.type == PATTERN_TYPE_EMAIL)
         {
-          item_copy = gtk_menu_item_new_with_label (_("Copy Email Address"));
-          item_open = gtk_menu_item_new_with_label (_("Compose Email"));
+          copy_label = _("Copy Email Address");
+          open_label = _("Compose Email");
         }
       else if (link.type == PATTERN_TYPE_FILE || link.type == PATTERN_TYPE_PATH)
         {
-          item_copy = gtk_menu_item_new_with_label (_("Copy Path"));
+          copy_label = _("Copy Path");
           if (terminal_widget_link_clickable (link.uri, link.type))
-            item_open = gtk_menu_item_new_with_label (_("Open Link"));
+            open_label = _("Open Link");
         }
       else
         {
-          item_copy = gtk_menu_item_new_with_label (_("Copy Link Address"));
-          item_open = gtk_menu_item_new_with_label (_("Open Link"));
+          copy_label = _("Copy Link Address");
+          open_label = _("Open Link");
         }
 
-      /* Insert both link actions before their section separator. */
+      /* Keep link copying with the clipboard actions, not the opener. */
+      item_copy = xfce_gtk_image_menu_item_new_from_icon_name (
+        copy_label, NULL, NULL, NULL, NULL, "edit-copy", GTK_MENU_SHELL (menu));
+      g_object_set (item_copy, "always-show-image", TRUE, NULL);
       g_object_set_data_full (G_OBJECT (item_copy), I_ ("terminal-widget-link"), g_strdup (link.uri), g_free);
       g_object_set_data_full (G_OBJECT (item_copy), I_ ("terminal-widget-link-type"), g_memdup (&link.type, sizeof (link.type)), g_free);
       g_signal_connect_swapped (G_OBJECT (item_copy), "activate", G_CALLBACK (terminal_widget_context_menu_copy), widget);
-      gtk_menu_shell_insert (GTK_MENU_SHELL (menu), item_copy, link_position);
+      children = gtk_container_get_children (GTK_CONTAINER (menu));
+      gpointer copy_after = g_object_get_data (G_OBJECT (menu), "terminal-context-menu-copy-after");
+      gint copy_position = g_list_index (children, copy_after);
+      if (copy_position >= 0)
+        gtk_menu_reorder_child (GTK_MENU (menu), item_copy, copy_position + 1);
+      g_list_free (children);
 
-      /* prepend the "OPEN" menu item */
-      if (item_open != NULL)
+      /* The link opener shares the Open Tab/Open Terminal section. */
+      if (open_label != NULL)
         {
+          item_open = xfce_gtk_image_menu_item_new_from_icon_name (
+            open_label, NULL, NULL, NULL, NULL,
+            link.type == PATTERN_TYPE_EMAIL ? "mail-message-new" : "document-open",
+            GTK_MENU_SHELL (menu));
+          g_object_set (item_open, "always-show-image", TRUE, NULL);
           g_object_set_data_full (G_OBJECT (item_open), I_ ("terminal-widget-link"), g_strdup (link.uri), g_free);
           g_object_set_data_full (G_OBJECT (item_open), I_ ("terminal-widget-link-type"), g_memdup (&link.type, sizeof (link.type)), g_free);
           g_signal_connect_swapped (G_OBJECT (item_open), "activate", G_CALLBACK (terminal_widget_context_menu_open), widget);
-          gtk_menu_shell_insert (GTK_MENU_SHELL (menu), item_open, link_position);
+          gtk_menu_reorder_child (GTK_MENU (menu), item_open, link_position);
         }
 
       g_free (link.uri);
@@ -945,8 +947,6 @@ terminal_widget_context_menu (TerminalWidget *widget,
   g_main_loop_unref (loop);
 
   /* remove the additional items (if any) */
-  if (item_separator != NULL)
-    gtk_widget_destroy (item_separator);
   if (item_open != NULL)
     gtk_widget_destroy (item_open);
   if (item_copy != NULL)
@@ -1593,8 +1593,8 @@ terminal_widget_prime_wrapped_path (TerminalWidget *widget, GdkEvent *event)
   if (match != NULL)
     goto out;
   match = vte_terminal_match_check_event (terminal, probe, &tag);
-  if (match == NULL || !terminal_widget_regex_tag_is_path (widget, tag)
-      || strchr (match, '\n') != NULL)
+  if (match != NULL && (!terminal_widget_regex_tag_is_path (widget, tag)
+                        || strchr (match, '\n') != NULL))
     goto out;
   g_clear_pointer (&match, g_free);
 
@@ -2057,7 +2057,7 @@ terminal_widget_click_open_parent_from_event (TerminalWidget *widget,
           gboolean opened = terminal_widget_open_parent_path_candidate (widget,
                                                                           link.uri,
                                                                           event->time,
-                                                                          FALSE);
+                                                                          TRUE);
           g_free (link.uri);
           return opened;
         }
@@ -2195,12 +2195,32 @@ terminal_widget_get_current_directory_path (TerminalWidget *widget)
 static gchar *
 terminal_widget_existing_path_to_uri (const gchar *path)
 {
+  const gchar *basename, *suffix;
   gchar *filename;
   gchar *uri = NULL;
 
-  /* An existing filename containing '#' takes precedence over an anchor. */
+  /* Try the literal filename before interpreting an anchor or line reference. */
   if (g_file_test (path, G_FILE_TEST_EXISTS))
     return g_filename_to_uri (path, NULL, NULL);
+
+  basename = strrchr (path, G_DIR_SEPARATOR);
+  basename = basename != NULL ? basename + 1 : path;
+  suffix = strchr (basename, ':');
+  if (suffix != NULL && g_ascii_isdigit (suffix[1]) && strchr (basename, '#') == NULL)
+    {
+      const gchar *end = suffix + 1 + strspn (suffix + 1, "0123456789");
+
+      if (*end == ':' && g_ascii_isdigit (end[1]))
+        end += 1 + strspn (end + 1, "0123456789");
+      if (*end == '\0')
+        {
+          filename = g_strndup (path, suffix - path);
+          if (g_file_test (filename, G_FILE_TEST_IS_REGULAR))
+            uri = g_filename_to_uri (filename, NULL, NULL);
+          g_free (filename);
+          return uri;
+        }
+    }
   if (strchr (path, '#') == NULL)
     return NULL;
 
@@ -2331,6 +2351,18 @@ terminal_widget_normalize_path_candidate (const gchar *candidate,
       if (previous_was_wrap && (*p == ' ' || *p == '\t'))
         continue;
 
+      if ((*p == ' ' || *p == '\t') && normalized->len > 0
+          && normalized->str[normalized->len - 1] == '/')
+        {
+          const gchar *next = p + strspn (p, " \t");
+
+          if (*next == '\r' || *next == '\n')
+            {
+              p = next - 1;
+              continue;
+            }
+        }
+
       if (*p == '\r' || *p == '\n')
         {
           if (*p == '\r')
@@ -2374,15 +2406,15 @@ terminal_widget_normalize_path_candidate (const gchar *candidate,
 static gchar *
 terminal_widget_candidate_to_path (TerminalWidget *widget,
                                    const gchar *candidate,
-                                   gboolean require_allowlist)
+                                   gboolean auto_detected)
 {
   gchar *cwd_path = NULL;
   gchar *raw_candidate = NULL;
   gchar *result = NULL;
   gssize end;
-  gboolean was_wrapped;
+  gboolean was_wrapped, exact;
 
-  if ((require_allowlist
+  if ((auto_detected
        && !terminal_widget_foreground_process_allows_path_detection (widget))
       || candidate == NULL
       || *candidate == '\0'
@@ -2392,6 +2424,11 @@ terminal_widget_candidate_to_path (TerminalWidget *widget,
   raw_candidate = terminal_widget_normalize_path_candidate (candidate, &was_wrapped);
   if (raw_candidate == NULL)
     return NULL;
+
+  /* The regex only matches unquoted spaces inside explicit path delimiters.
+   * Do not turn a nonexistent delimited path into a shorter, different one. */
+  exact = auto_detected && raw_candidate[0] != '"' && raw_candidate[0] != '\''
+          && strchr (raw_candidate, ' ') != NULL;
 
   if (g_str_has_prefix (raw_candidate, "file://"))
     {
@@ -2405,7 +2442,7 @@ terminal_widget_candidate_to_path (TerminalWidget *widget,
   /* A selection can contain a path followed by a command argument, for
    * example `foo.cpp --line 20`. Keep quoted paths intact, but remove an
    * obvious option suffix before starting an Unearth search. */
-  if (raw_candidate[0] != '"' && raw_candidate[0] != '\''
+  if (!exact && raw_candidate[0] != '"' && raw_candidate[0] != '\''
       && raw_candidate[0] != '<' && raw_candidate[0] != '(')
     {
       gchar *separator = strpbrk (raw_candidate, " \t");
@@ -2439,7 +2476,7 @@ terminal_widget_candidate_to_path (TerminalWidget *widget,
           length -= 2;
         }
 
-      while (length > 0
+      while (!exact && length > 0
              && strchr (".,;:!?]}", trimmed[length - 1]) != NULL)
         trimmed[--length] = '\0';
 
@@ -2469,6 +2506,9 @@ terminal_widget_candidate_to_path (TerminalWidget *widget,
       g_free (path);
       g_free (piece);
 
+      if (exact)
+        break;
+
       while (result == NULL && end > 0 && g_ascii_isspace (raw_candidate[end - 1]))
         end--;
       while (result == NULL && end > 0 && !g_ascii_isspace (raw_candidate[end - 1]))
@@ -2476,10 +2516,9 @@ terminal_widget_candidate_to_path (TerminalWidget *widget,
     }
 
 out:
-  /* A hard newline after slash is indistinguishable from a visual wrap in
-   * VTE's regex input. Do not turn such text into an Unearth query. */
-  if (was_wrapped
-      && result != NULL)
+  /* Neither a row break nor parentheses prove the text is a path. Only
+   * use these candidates if they resolve; do not send them to Unearth. */
+  if ((was_wrapped || exact) && result != NULL)
     {
       gchar *existing_uri = terminal_widget_existing_path_to_uri (result);
       if (existing_uri == NULL)
@@ -2941,13 +2980,13 @@ static gboolean
 terminal_widget_open_path_candidate (TerminalWidget *widget,
                                      const gchar *candidate,
                                      guint32 event_time,
-                                     gboolean require_allowlist)
+                                     gboolean auto_detected)
 {
   gchar *path;
   gchar *uri;
   gboolean opened;
 
-  path = terminal_widget_candidate_to_path (widget, candidate, require_allowlist);
+  path = terminal_widget_candidate_to_path (widget, candidate, auto_detected);
   if (path == NULL)
     return FALSE;
 
@@ -2971,7 +3010,7 @@ static gboolean
 terminal_widget_open_parent_path_candidate (TerminalWidget *widget,
                                             const gchar *candidate,
                                             guint32 event_time,
-                                            gboolean require_allowlist)
+                                            gboolean auto_detected)
 {
   gchar *path;
   gchar *uri;
@@ -2981,7 +3020,7 @@ terminal_widget_open_parent_path_candidate (TerminalWidget *widget,
       && !terminal_widget_link_clickable (candidate, PATTERN_TYPE_FILE))
     return FALSE;
 
-  path = terminal_widget_candidate_to_path (widget, candidate, require_allowlist);
+  path = terminal_widget_candidate_to_path (widget, candidate, auto_detected);
   if (path == NULL)
     return FALSE;
 
