@@ -361,8 +361,7 @@ def run_session(binary):
                     _, active = backend_worker.foreground(record["child_pid"], record["foreground_pgid"])
                     assert active["image"] == [expected_image.st_dev, expected_image.st_ino, expected_image.st_size, expected_image.st_mtime_ns], "The replacement application kept its old build"
             if multiple_tabs:
-                if external_mode: assert not (root / "confirmed").exists(), "A second terminal confirmation was shown"
-                else: assert (root / "confirmed").read_text() == "confirmed\n"
+                assert not (root / "confirmed").exists(), "Terminal update showed a confirmation dialog"
                 assert [row["active"] for row in replacement_records] == [False, True]
                 assert [os.path.realpath(row["working_directory"]) for row in replacement_records] == [str(root), str(root / "second-tab")]
             if title_mode:
@@ -407,8 +406,7 @@ def run_session(binary):
                     assert hashlib.file_digest(stream, "sha256").hexdigest() == running_codex_hash
                 assert running_codex_hash != original_codex_hash
                 assert os.path.realpath(f"/proc/{pid}/cwd") == str(root)
-                if already_confirmed: assert not (root / "confirmed").exists(), "A second confirmation was shown"
-                else: assert (root / "confirmed").read_text() == "confirmed\n"
+                assert not (root / "confirmed").exists(), "Application update showed a confirmation dialog"
                 # This private fixture returns zero for SIGUSR1: model /exit,
                 # then verify the *same* tab/window remains as an idle shell.
                 os.kill(pid, signal.SIGUSR1)

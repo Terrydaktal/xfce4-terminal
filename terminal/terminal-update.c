@@ -19,17 +19,19 @@ typedef struct
 {
   gatomicrefcount refs;
   GtkWindow *window;
-  GtkWidget *dialog;
   TerminalBuildMonitor *monitor;
   GCancellable *cancel;
   GCancellable *helper_exited;
   GDBusConnection *connection;
   GSubprocess *helper;
   gchar *service, *owner, *uuid, *operation, *title;
-  gchar *executable, *build_id, *description, *log_path;
+  gchar *executable, *build_id, *log_path;
+  gchar *application, *tab_uuid, *label;
+  GPid application_pid;
+  guint64 application_start;
   gulong destroy_id;
   GPtrArray *held_screens;
-  gboolean preserves_processes, destroyed, handoff, confirmed;
+  gboolean destroyed, handoff, confirmed;
 } Update;
 
 typedef struct
@@ -94,7 +96,7 @@ update_unref (gpointer data)
   if (g_signal_handler_is_connected (update->window, update->destroy_id))
     g_signal_handler_disconnect (update->window, update->destroy_id);
   g_object_unref (update->window);
-  g_object_unref (update->monitor);
+  g_clear_object (&update->monitor);
   g_object_unref (update->cancel);
   g_clear_object (&update->helper_exited);
   g_clear_object (&update->connection);
@@ -106,8 +108,10 @@ update_unref (gpointer data)
   g_free (update->title);
   g_free (update->executable);
   g_free (update->build_id);
-  g_free (update->description);
   g_free (update->log_path);
+  g_free (update->application);
+  g_free (update->tab_uuid);
+  g_free (update->label);
   g_free (update);
 }
 
@@ -204,12 +208,7 @@ wait_for_state (Update *update, gboolean preparing, GError **error)
           JsonNode *preserves = json_object_get_member (status, "preserves_processes");
           if (preserves == NULL
               || json_node_get_value_type (preserves) != G_TYPE_BOOLEAN)
-            fail (error, _ ("Invalid terminal update confirmation plan."));
-          else
-            {
-              update->preserves_processes = json_node_get_boolean (preserves);
-              update->description = g_strdup (string_member (status, "message"));
-            }
+            fail (error, _ ("Invalid terminal update plan."));
         }
       else if (!done && g_strcmp0 (phase, "preparing") != 0
                && g_strcmp0 (phase, "ready") != 0
@@ -257,16 +256,25 @@ spawn_helper (Update *update, GError **error)
     g_dbus_connection_get_unique_name (update->connection));
   json_object_set_string_member (request, "window_uuid", update->uuid);
   json_object_set_string_member (request, "window_title", update->title);
-  json_object_set_string_member (request, "executable", update->executable);
-  json_object_set_string_member (
-    request, "launch_path",
-    terminal_build_monitor_get_launch_path (update->monitor));
-  json_object_set_string_member (
-    request, "launch_kind",
-    terminal_build_monitor_get_launch_kind (update->monitor)
-        == TERMINAL_BUILD_LAUNCH_REPO_WRAPPER
-      ? "repo-wrapper"
-      : "executable");
+  if (update->application != NULL)
+    {
+      JsonObject *process = json_object_new ();
+      json_object_set_string_member (process, "application", update->application);
+      json_object_set_int_member (process, "pid", update->application_pid);
+      json_object_set_int_member (process, "start_ticks", update->application_start);
+      json_object_set_object_member (request, "process", process);
+      json_object_set_string_member (request, "tab_uuid", update->tab_uuid);
+    }
+  else
+    {
+      json_object_set_string_member (request, "executable", update->executable);
+      json_object_set_string_member (request, "launch_path",
+                                     terminal_build_monitor_get_launch_path (update->monitor));
+      json_object_set_string_member (request, "launch_kind",
+                                     terminal_build_monitor_get_launch_kind (update->monitor)
+                                       == TERMINAL_BUILD_LAUNCH_REPO_WRAPPER
+                                       ? "repo-wrapper" : "executable");
+    }
   json_object_set_string_member (request, "job_id", update->operation);
   json_object_set_string_member (request, "service", update->service);
   JsonNode *node = json_node_new (JSON_NODE_OBJECT);
@@ -318,14 +326,16 @@ prepare_worker (GTask *task, gpointer source, gpointer data, GCancellable *cance
 {
   Update *update = data;
   GError *error = NULL;
-  update->executable = resolve_executable (update);
-  update->build_id = update->executable != NULL
-                       ? terminal_build_id_read (update->executable)
-                       : NULL;
-  if (update->build_id == NULL)
-    fail (&error,
-          _ ("The latest terminal executable has no usable ELF build ID."));
-  else if ((update->connection = g_bus_get_sync (G_BUS_TYPE_SESSION, cancel, &error))
+  if (update->application == NULL)
+    {
+      update->executable = resolve_executable (update);
+      update->build_id = update->executable != NULL
+                           ? terminal_build_id_read (update->executable) : NULL;
+      if (update->build_id == NULL)
+        fail (&error, _("The latest terminal executable has no usable ELF build ID."));
+    }
+  if (error == NULL
+      && (update->connection = g_bus_get_sync (G_BUS_TYPE_SESSION, cancel, &error))
              != NULL
            && spawn_helper (update, &error))
     {
@@ -377,13 +387,16 @@ start_worker (GTask *task, gpointer source, gpointer data, GCancellable *cancel)
 {
   Update *update = data;
   GError *error = NULL;
-  gchar *path = resolve_executable (update);
-  gchar *id = path != NULL ? terminal_build_id_read (path) : NULL;
-  if (g_strcmp0 (path, update->executable) != 0
-      || g_strcmp0 (id, update->build_id) != 0)
-    fail (&error, _ ("The launch target changed after preview; original left "
-                     "untouched."));
-  else
+  if (update->application == NULL)
+    {
+      gchar *path = resolve_executable (update);
+      gchar *id = path != NULL ? terminal_build_id_read (path) : NULL;
+      if (g_strcmp0 (path, update->executable) != 0 || g_strcmp0 (id, update->build_id) != 0)
+        fail (&error, _("The launch target changed after preview; original left untouched."));
+      g_free (path);
+      g_free (id);
+    }
+  if (error == NULL)
     {
       JsonNode *node = call (update, "Confirm", g_variant_new ("(b)", TRUE), &error);
       if (node != NULL)
@@ -392,8 +405,6 @@ start_worker (GTask *task, gpointer source, gpointer data, GCancellable *cancel)
           wait_for_state (update, FALSE, &error);
         }
     }
-  g_free (path);
-  g_free (id);
   if (error != NULL)
     g_task_return_error (task, error);
   else
@@ -408,7 +419,7 @@ show_error (Update *update, GError *error)
     {
       GtkWidget *dialog = gtk_message_dialog_new (
         update->window, GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_INFO,
-        GTK_BUTTONS_CLOSE, "%s", _ ("Update in Place"));
+        GTK_BUTTONS_CLOSE, "%s", update->label);
       gtk_message_dialog_format_secondary_text (GTK_MESSAGE_DIALOG (dialog),
                                                 "%s", error->message);
       g_signal_connect_swapped (dialog, "response",
@@ -439,26 +450,6 @@ run_worker (Update *update, GTaskThreadFunc worker, GAsyncReadyCallback callback
 }
 
 static void
-confirmed_dialog_destroyed (GtkWidget *dialog, Update *update)
-{
-  update->dialog = NULL;
-  g_object_unref (dialog);
-  update_unref (update);
-}
-
-static void
-confirm_response (GtkDialog *dialog, gint response, Update *update)
-{
-  update_ref (update);
-  if (response == GTK_RESPONSE_ACCEPT && !update->destroyed)
-    run_worker (update, start_worker, start_done);
-  else
-    cancel_helper (update);
-  gtk_widget_destroy (GTK_WIDGET (dialog));
-  update_unref (update);
-}
-
-static void
 prepare_done (GObject *source, GAsyncResult *result, gpointer data)
 {
   Update *update = g_task_get_task_data (G_TASK (result));
@@ -470,42 +461,9 @@ prepare_done (GObject *source, GAsyncResult *result, gpointer data)
     }
   else if (!update->destroyed)
     {
-      if (update->preserves_processes || update->confirmed)
-        run_worker (update, start_worker, start_done);
-      else
-        {
-          update->dialog = gtk_message_dialog_new (
-            update->window,
-            GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
-            GTK_MESSAGE_WARNING, GTK_BUTTONS_NONE, "%s",
-            _ ("Restart the programs in this terminal window?"));
-          g_object_ref_sink (update->dialog);
-          gtk_window_set_title (GTK_WINDOW (update->dialog),
-                                _ ("Update in Place"));
-          gtk_message_dialog_format_secondary_text (
-            GTK_MESSAGE_DIALOG (update->dialog),
-            _ ("%s\n\nAll tabs will be replaced at the same position. The terminal "
-                 "and supported applications use the latest installed builds. "
-                 "tmux clients reconnect; their servers and pane applications "
-                 "stay running. Other programs restart or resume. "
-                 "Scrollback, shell variables and unsaved/in-flight non-tmux "
-                 "work are lost. "
-                 "Non-tmux programs relaunch only after their originals exit. "
-                 "Recovery commands are saved under "
-                 "~/.local/state/xfce4-terminal/updates/."),
-            update->description != NULL ? update->description : "");
-          gtk_dialog_add_buttons (GTK_DIALOG (update->dialog), _ ("_Cancel"),
-                                  GTK_RESPONSE_CANCEL, _ ("_Update in Place"),
-                                  GTK_RESPONSE_ACCEPT, NULL);
-          gtk_dialog_set_default_response (GTK_DIALOG (update->dialog),
-                                           GTK_RESPONSE_CANCEL);
-          g_signal_connect (update->dialog, "response",
-                            G_CALLBACK (confirm_response), update);
-          g_signal_connect (update->dialog, "destroy",
-                            G_CALLBACK (confirmed_dialog_destroyed),
-                            update_ref (update));
-          gtk_widget_show (update->dialog);
-        }
+      /* The menu click authorizes the verified update, including non-tmux restarts. */
+      update->confirmed = TRUE;
+      run_worker (update, start_worker, start_done);
     }
 }
 
@@ -515,8 +473,6 @@ window_destroyed (GtkWidget *window, Update *update)
   update->destroyed = TRUE;
   cancel_helper (update);
   g_cancellable_cancel (update->cancel);
-  if (update->dialog != NULL)
-    gtk_widget_destroy (update->dialog);
 }
 
 gboolean
@@ -526,11 +482,29 @@ terminal_update_is_pending (GtkWindow *window)
          || g_getenv ("XFCE4_TERMINAL_UPDATE_SERVICE") != NULL;
 }
 
+gboolean
+terminal_update_is_application_pending (GtkWindow *window)
+{
+  Update *update = g_object_get_data (G_OBJECT (window), PENDING_KEY);
+  return update != NULL && update->application != NULL;
+}
+
+gboolean
+terminal_update_blocks_tab_restart (GtkWindow *window,
+                                    const gchar *tab_uuid)
+{
+  Update *update = g_object_get_data (G_OBJECT (window), PENDING_KEY);
+  return g_getenv ("XFCE4_TERMINAL_UPDATE_SERVICE") != NULL
+         || (update != NULL
+             && (update->application == NULL || !update->confirmed || update->destroyed
+                 || g_strcmp0 (update->tab_uuid, tab_uuid) != 0));
+}
+
 const gchar *
 terminal_update_get_service (GtkWindow *window)
 {
   Update *update = g_object_get_data (G_OBJECT (window), PENDING_KEY);
-  return update != NULL ? update->service
+  return update != NULL ? (update->application == NULL ? update->service : "")
          : g_getenv ("XFCE4_TERMINAL_UPDATE_SERVICE") != NULL
            ? g_getenv ("XFCE4_TERMINAL_UPDATE_SERVICE")
            : "";
@@ -540,7 +514,7 @@ gboolean
 terminal_update_hold (GtkWindow *window, const gchar *service, const gchar *sender, gboolean hold)
 {
   Update *update = g_object_get_data (G_OBJECT (window), PENDING_KEY);
-  if (update == NULL || update->destroyed || update->handoff || update->owner == NULL
+  if (update == NULL || update->application != NULL || update->destroyed || update->handoff || update->owner == NULL
       || g_strcmp0 (service, update->service) != 0 || g_strcmp0 (sender, update->owner) != 0)
     return FALSE;
   if (!hold)
@@ -570,7 +544,7 @@ gboolean
 terminal_update_authorize_close (GtkWindow *window, const gchar *service, const gchar *sender)
 {
   Update *update = g_object_get_data (G_OBJECT (window), PENDING_KEY);
-  if (update == NULL || update->destroyed || update->handoff
+  if (update == NULL || update->application != NULL || update->destroyed || update->handoff
       || update->owner == NULL || g_strcmp0 (service, update->service) != 0
       || g_strcmp0 (sender, update->owner) != 0)
     return FALSE;
@@ -579,13 +553,15 @@ terminal_update_authorize_close (GtkWindow *window, const gchar *service, const 
 }
 
 static void
-terminal_update_begin (GtkWindow *window, const gchar *window_uuid, TerminalBuildMonitor *monitor, gboolean confirmed)
+terminal_update_begin (GtkWindow *window, const gchar *window_uuid, TerminalBuildMonitor *monitor,
+                       const gchar *tab_uuid, const gchar *application, const gchar *label,
+                       GPid pid, guint64 start_ticks)
 {
   g_return_if_fail (GTK_IS_WINDOW (window));
   g_return_if_fail (window_uuid != NULL
                     && g_uuid_string_is_valid (window_uuid));
-  g_return_if_fail (TERMINAL_IS_BUILD_MONITOR (monitor));
-  if (!terminal_build_monitor_has_update (monitor)
+  g_return_if_fail (application != NULL || TERMINAL_IS_BUILD_MONITOR (monitor));
+  if ((application == NULL && !terminal_build_monitor_has_update (monitor))
       || terminal_update_is_pending (window)
       || gtk_widget_in_destruction (GTK_WIDGET (window)))
     return;
@@ -600,8 +576,12 @@ terminal_update_begin (GtkWindow *window, const gchar *window_uuid, TerminalBuil
   update->title = g_strdup (gtk_window_get_title (window) != NULL
                               ? gtk_window_get_title (window)
                               : "");
-  update->monitor = g_object_ref (monitor);
-  update->confirmed = confirmed;
+  update->monitor = monitor != NULL ? g_object_ref (monitor) : NULL;
+  update->label = g_strdup (label);
+  update->application = g_strdup (application);
+  update->tab_uuid = g_strdup (tab_uuid);
+  update->application_pid = pid;
+  update->application_start = start_ticks;
   update->cancel = g_cancellable_new ();
   g_object_set_data (G_OBJECT (window), PENDING_KEY, update);
   update->destroy_id = g_signal_connect (
@@ -613,11 +593,21 @@ terminal_update_begin (GtkWindow *window, const gchar *window_uuid, TerminalBuil
 void
 terminal_update_in_place (GtkWindow *window, const gchar *window_uuid, TerminalBuildMonitor *monitor)
 {
-  terminal_update_begin (window, window_uuid, monitor, FALSE);
+  terminal_update_begin (window, window_uuid, monitor, NULL, NULL, _("Update Terminal"), 0, 0);
 }
 
 void
 terminal_update_in_place_confirmed (GtkWindow *window, const gchar *window_uuid, TerminalBuildMonitor *monitor)
 {
-  terminal_update_begin (window, window_uuid, monitor, TRUE);
+  terminal_update_in_place (window, window_uuid, monitor);
+}
+
+void
+terminal_update_application (GtkWindow *window, const gchar *window_uuid, const gchar *tab_uuid,
+                             const gchar *application, const gchar *label, GPid pid, guint64 start_ticks)
+{
+  g_return_if_fail (tab_uuid != NULL && g_uuid_string_is_valid (tab_uuid));
+  g_return_if_fail (application != NULL && pid > 1 && start_ticks > 0);
+  terminal_update_begin (window, window_uuid, NULL,
+                         tab_uuid, application, label, pid, start_ticks);
 }

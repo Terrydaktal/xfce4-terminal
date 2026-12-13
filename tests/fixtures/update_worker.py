@@ -35,6 +35,11 @@ def method(connection, sender, path, interface, name, parameters, invocation):
     global phase
     if name == "GetStatus":
         counts["reports"] += 1
+        if mode == 8 and counts["reports"] == 1:
+            # Retarget after preparation but before the client authorizes execution.
+            launch = Path(request["launch_path"])
+            launch.unlink()
+            launch.symlink_to("/usr/bin/true")
     elif name == "Confirm":
         counts["starts"] += 1
         phase = "failed" if mode in (12, 13) else "complete"
@@ -45,7 +50,9 @@ def method(connection, sender, path, interface, name, parameters, invocation):
               "window_uuid": "other" if mode == 3 else request["window_uuid"],
               "owner_pid": request["owner_pid"] + (1 if mode == 4 else 0),
               "phase": phase, "message": "Isolated terminal-owned update fixture",
-              "preserves_processes": mode not in (1, 2, 8, 10)}
+              "preserves_processes": mode not in (1, 2, 8, 10, 16, 17, 18, 19)}
+    if mode == 1:
+        report["confirmation_kind"] = "fish-shell"
     invocation.return_value(GLib.Variant("(s)", ("broken" if mode == 6 else json.dumps(report),)))
 
 

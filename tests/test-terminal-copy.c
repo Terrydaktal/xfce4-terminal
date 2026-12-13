@@ -1010,16 +1010,38 @@ window_application_title (void)
 
   replace_application_image (APPLICATION_FIXTURE_NEXT, program);
   wait_window_title (window, expected);
+  GtkWidget *menu = NULL;
+  g_signal_emit_by_name (screen, "get-context-menu", &menu);
+  g_object_ref_sink (menu);
+  GList *items = gtk_container_get_children (GTK_CONTAINER (menu));
+  GtkWidget *application_update = g_list_nth_data (items, 3);
+  g_assert_true (gtk_widget_get_visible (application_update));
+  g_assert_true (gtk_widget_get_sensitive (application_update));
+  g_assert_cmpstr (gtk_menu_item_get_label (GTK_MENU_ITEM (application_update)), ==, "Update Codex");
+  g_list_free (items);
   raw = terminal_screen_get_title (screen);
   g_assert_cmpstr (raw, ==, expected); /* The raw title is not rewritten by the terminal. */
   g_free (raw);
   g_assert_false (gtk_window_get_urgency_hint (GTK_WINDOW (window)));
+
+  replace_application_image (APPLICATION_FIXTURE, program);
+  wait_window_title (window, "codex - project - Terminal");
+  g_assert_true (gtk_widget_get_visible (application_update));
+  g_assert_false (gtk_widget_get_sensitive (application_update));
+  gtk_menu_item_activate (GTK_MENU_ITEM (application_update));
+  g_assert_false (terminal_update_is_pending (GTK_WINDOW (window)));
+  replace_application_image (APPLICATION_FIXTURE_NEXT, program);
+  wait_window_title (window, expected);
+  g_assert_true (gtk_widget_get_sensitive (application_update));
 
   other = terminal_screen_new (&other_attr, 80, 24);
   g_object_set (other, "custom-title", "node - other - Terminal", NULL);
   terminal_window_add (TERMINAL_WINDOW (window), other);
   terminal_screen_launch_child (other);
   wait_window_title (window, "node - other - Terminal");
+  g_assert_false (gtk_widget_get_visible (application_update));
+  gtk_widget_destroy (menu);
+  g_object_unref (menu);
   GtkNotebook *notebook = GTK_NOTEBOOK (gtk_widget_get_ancestor (GTK_WIDGET (screen), GTK_TYPE_NOTEBOOK));
   g_assert_nonnull (notebook);
   gtk_notebook_set_current_page (notebook, 0);
@@ -1123,8 +1145,11 @@ assert_window_menu_header (GtkWidget *menu)
   const gchar *icon = NULL;
 
   g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 0)), ==, "Show _Info");
-  g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 1)), ==, "_Update in Place");
-  g_assert_true (GTK_IS_SEPARATOR_MENU_ITEM (g_list_nth_data (items, 2)));
+  g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 1)), ==, "Pr_eferences...");
+  g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 2)), ==, "_Update Terminal");
+  g_assert_false (gtk_widget_get_visible (g_list_nth_data (items, 3)));
+  g_assert_true (GTK_IS_SEPARATOR_MENU_ITEM (g_list_nth_data (items, 4)));
+  g_assert_cmpstr (gtk_menu_item_get_label (g_list_last (items)->data), ==, "Zoom");
   find_menu_image (g_list_nth_data (items, 0), &image);
   g_assert_true (GTK_IS_IMAGE (image));
   gtk_image_get_icon_name (GTK_IMAGE (image), &icon, NULL);
@@ -1153,7 +1178,7 @@ show_info_context_menu (Fixture *fixture, gconstpointer data G_GNUC_UNUSED)
   g_object_ref_sink (menu);
   assert_window_menu_header (menu);
   GList *items = gtk_container_get_children (GTK_CONTAINER (menu));
-  g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 3)), ==, "Open _Tab");
+  g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 5)), ==, "Open _Tab");
   gtk_menu_item_activate (GTK_MENU_ITEM (items->data));
   g_list_free (items);
   gint64 deadline = g_get_monotonic_time () + 5 * G_TIME_SPAN_SECOND;
@@ -1262,7 +1287,7 @@ update_context_menu (Fixture *fixture, gconstpointer data)
   assert_window_menu_header (menu);
   items = gtk_container_get_children (GTK_CONTAINER (menu));
   for (GList *item = items; item != NULL; item = item->next)
-    if (g_strcmp0 (gtk_menu_item_get_label (item->data), "_Update in Place") == 0)
+    if (g_strcmp0 (gtk_menu_item_get_label (item->data), "_Update Terminal") == 0)
       update = item->data;
   g_list_free (items);
   g_assert_nonnull (update);

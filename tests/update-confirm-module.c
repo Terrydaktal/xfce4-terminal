@@ -1,4 +1,4 @@
-/* Test-only GTK module: accept update confirmation in the private compositor.
+/* Test-only GTK module: record unexpected confirmations in the private compositor.
  */
 #include <gmodule.h>
 #include <gtk/gtk.h>
@@ -22,7 +22,7 @@ dialog_shown (GSignalInvocationHint *hint, guint count, const GValue *values, gp
   GtkWidget *widget = g_value_get_object (&values[0]);
   if (GTK_IS_MESSAGE_DIALOG (widget)
       && g_strcmp0 (gtk_window_get_title (GTK_WINDOW (widget)),
-                    "Update in Place")
+                    "Update Terminal")
            == 0
       && gtk_dialog_get_widget_for_response (GTK_DIALOG (widget),
                                              GTK_RESPONSE_ACCEPT)

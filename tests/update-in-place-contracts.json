@@ -9,11 +9,25 @@
   "contracts": [
     {
       "id": "UPDATE-01",
-      "behavior": "The Update in Place context-menu item always remains visible, is greyed out without a different usable binary and becomes enabled when one is detected, including availability changes while the menu is open",
+      "behavior": "The Update Terminal context-menu item always remains visible, is greyed out without a different usable binary and becomes enabled when one is detected, including availability changes while the menu is open",
       "tests": [
         "/terminal/update/context-menu",
         "/terminal/update/no-new-build",
         "/terminal/update/unavailable-target"
+      ]
+    },
+    {
+      "id": "UPDATE-13",
+      "behavior": "The application update entry follows the active supported process, including inside tmux, without exposing tmux itself. It greys out current native builds, accepts tracker operation IDs, and uses the menu click as consent for the exact preview. Current builds, target mismatches, and busy or unverified Codex activity are refused",
+      "tests": [
+        "/application/tmux-active-pane",
+        "/terminal/title/active-application-build",
+        "test_program_update_uses_only_exact_process_action",
+        "test_changed_tab_after_confirmation_is_not_restarted",
+        "test_mismatched_process_is_never_confirmed",
+        "test_current_application_cannot_start_an_update",
+        "test_build_becoming_current_after_confirmation_is_not_restarted",
+        "test_active_codex_is_not_interrupted_by_one_click_update"
       ]
     },
     {
@@ -28,10 +42,15 @@
     },
     {
       "id": "UPDATE-03",
-      "behavior": "Non-tmux restarts require explicit consent, collected either by the native menu or the launcher without a second modal; the original window stays held until replacement application verification and final commit",
+      "behavior": "Clicking a terminal or application update authorizes its verified restart without a confirmation dialog; the original window stays held until replacement application verification and final commit",
       "tests": [
-        "/terminal/update/cancel-non-tmux",
-        "/terminal/update/confirm-non-tmux",
+        "/terminal/update/one-click-fish",
+        "/terminal/update/one-click-non-tmux",
+        "/terminal/update/preconfirmed-api-no-dialog",
+        "/terminal/update/one-click-codex-application",
+        "/terminal/update/one-click-pi-application",
+        "/terminal/update/one-click-fish-application",
+        "/terminal/update/one-click-agy-application",
         "test_real_child_cannot_execute_until_release",
         "test_staging_never_closes_original_until_coordinator_releases_and_commits",
         "test_shared_coordinator_verifies_before_closing_the_original_window",
@@ -54,7 +73,6 @@
       "tests": [
         "/terminal/update/launch-target-changed",
         "/terminal/update/close-during-preparation",
-        "/terminal/update/close-during-confirmation",
         "/terminal/update/helper-unavailable",
         "test_preparation_and_placement_failures_never_close_original",
         "test_cancelled_gate_does_not_execute"

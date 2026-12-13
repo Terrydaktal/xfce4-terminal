@@ -106,7 +106,8 @@ terminal_restart_prepare (TerminalScreen *screen, const gchar *owner, guint chil
   struct stat old_exe, new_exe;
   gchar *path = g_strdup_printf ("/proc/%u/exe", child);
   gboolean valid = child > 1 && terminal_screen_get_child_pid (screen) == (GPid) child
-                   && !terminal_restart_is_pending (screen) && !terminal_update_is_pending (GTK_WINDOW (window))
+                   && !terminal_restart_is_pending (screen)
+                   && !terminal_update_blocks_tab_restart (GTK_WINDOW (window), terminal_screen_get_uuid (screen))
                    && terminal_screen_get_input_enabled (screen) && argc > 0 && argc <= 128 && bytes <= 65536
                    && g_path_is_absolute (argv[0]) && g_path_is_absolute (cwd)
                    && g_file_test (cwd, G_FILE_TEST_IS_DIR) && stat (path, &old_exe) == 0

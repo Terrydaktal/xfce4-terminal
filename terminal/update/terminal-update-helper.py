@@ -18,6 +18,8 @@ PATH = "/org/xfce/Terminal/Update"
 INTERFACE = "org.xfce.Terminal.Update1"
 TERMINAL_PATH = "/org/xfce/Terminal"
 TERMINAL_INTERFACE = "org.xfce.Terminal5"
+LAUNCHER = "com.terrydaktal.ApplicationLauncher"
+PROGRAMS = ("codex", "fish", "pi", "agy", "opsec-pi")
 XML = """<node><interface name='org.xfce.Terminal.Update1'>
 <method name='GetStatus'><arg type='s' direction='out'/></method>
 <method name='Confirm'><arg type='b' direction='in'/><arg type='s' direction='out'/></method>
@@ -273,21 +275,119 @@ class Backend:
                   "(s)", [self.request["service"]])
 
 
+def update_program(backend):
+    """Use the daemon's exact-process preview; this path never replaces a window."""
+    request = backend.request
+    process = request["process"]
+
+    def require_active_tab():
+        records = backend.records(request["owner_bus"])
+        active = [row for row in records if row["window_uuid"] == request["window_uuid"] and row["active"]]
+        if (len(active) != 1 or active[0]["tab_uuid"] != request["tab_uuid"]
+                or not active[0].get("input_enabled", True)):
+            raise UpdateError("The target tab changed or is no longer accepting input")
+        if identity(process["pid"])["start"] != process["start_ticks"]:
+            raise UpdateError("The active application process changed")
+
+    require_active_tab()
+    window = backend.kwin("capture", pid=request["owner_pid"], title=request["window_title"])["id"]
+    owner = backend.dbus("GetNameOwner", "(s)", [LAUNCHER])[0]
+
+    def tracker(method, signature, *values):
+        raw = backend.call(owner, "/Tracker", LAUNCHER + ".Tracker1", method, signature, values)[0]
+        if len(raw) > 65536:
+            raise UpdateError("Oversized application update reply")
+        result = json.loads(raw)
+        if "Err" in result:
+            raise UpdateError(result["Err"])
+        return result["Ok"]
+
+    job = tracker("BeginProcessUpdatePreview", "(sits)", window, process["pid"],
+                  process["start_ticks"], process["application"])
+    # The tracker supplies its own opaque operation ID, not a terminal UUID.
+    if not isinstance(job, str) or not job or len(job) > 128:
+        raise UpdateError("The application updater returned an invalid operation ID")
+
+    def wait_report(waiting, timeout):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            backend.check_cancelled()
+            report = tracker("GetApplicationUpdateReport", "(s)", job)
+            if report.get("operation_id") != job or report.get("window_id") != window:
+                raise UpdateError("The application updater returned a mismatched operation")
+            if report["phase"] == "failed":
+                raise UpdateError(report["message"])
+            if report["phase"] not in waiting:
+                return report
+            time.sleep(0.2)
+        raise UpdateError("Timed out waiting for the application updater; no automatic retry was attempted")
+
+    report = wait_report(("preparing",), 85)
+    actions = [action for action in report["actions"] if action["id"] == "program"]
+    if report["phase"] != "ready" or len(actions) != 1:
+        raise UpdateError("No exact application update was prepared")
+    action = actions[0]
+    if not action["eligible"]:
+        raise UpdateError(action["message"])
+    if action["program"]["identity"] != process:
+        raise UpdateError("The application updater selected a different process")
+
+    def require_new_build():
+        # Pi's executable in the plan is a launcher, not the observed client image.
+        if process["application"] not in ("pi", "opsec-pi") and os.path.samefile(
+                action["program"]["executable"], f"/proc/{process['pid']}/exe"):
+            raise UpdateError("The active application already runs the selected build")
+
+    require_new_build()
+    if action.get("activity_warning"):
+        raise UpdateError("Codex is busy or its activity could not be verified. "
+                          "Retry when Codex is idle; nothing was restarted.")
+    backend.publish(dict(phase="ready", preserves_processes=False, message=action["message"]))
+    backend.wait_for_confirmation(300)
+    backend.check_cancelled()
+    require_active_tab()
+    require_new_build()
+    tracker("StartApplicationUpdate", "(ssb)", job, "program", True)
+    backend.publish(dict(phase="running", message="Restarting the active application"))
+    report = wait_report(("ready", "running"), 285)
+    if report["phase"] != "complete":
+        raise UpdateError("Unexpected application update outcome")
+    backend.publish(dict(phase="complete", message=report["message"]))
+
+
 def serve(request):
-    required = ("owner_bus", "owner_pid", "window_uuid", "window_title", "executable", "launch_path", "launch_kind", "job_id", "service")
+    required = ("owner_bus", "owner_pid", "window_uuid", "window_title", "job_id", "service")
     if not isinstance(request, dict) or any(key not in request for key in required):
         raise UpdateError("Incomplete terminal update request")
     uuid.UUID(request["window_uuid"])
     uuid.UUID(request["job_id"])
     expected = "org.xfce.Terminal5.Update.i" + request["job_id"].replace("-", "_")
-    if request["service"] != expected or request["launch_kind"] not in ("executable", "repo-wrapper"):
+    process = request.get("process")
+    if request["service"] != expected:
         raise UpdateError("Invalid terminal update service or launch metadata")
+    if process is None:
+        if ("executable" not in request or "launch_path" not in request
+                or request.get("launch_kind") not in ("executable", "repo-wrapper")):
+            raise UpdateError("Invalid terminal launch metadata")
+    else:
+        uuid.UUID(request["tab_uuid"])
+        if (not isinstance(process, dict) or process.get("application") not in PROGRAMS
+                or type(process.get("pid")) is not int or not 1 < process["pid"] < 2**31
+                or type(process.get("start_ticks")) is not int or not 0 < process["start_ticks"] < 2**64):
+            raise UpdateError("Invalid single-program update target")
     identity(request["owner_pid"])
     backend = Backend(request)
     loop = backend.GLib.MainLoop()
     backend.connection.connect("closed", lambda *arguments: (backend.cancelled.set(), loop.quit()))
 
     def work():
+        if process is not None:
+            try:
+                update_program(backend)
+            except Exception as error:
+                backend.publish(dict(phase="failed", message=str(error)))
+            backend.GLib.timeout_add_seconds(60, lambda: (loop.quit(), False)[1])
+            return
         try:
             value = dict(request, protocol=1, token=backend.token)
             job_id = backend.call("com.terrydaktal.ApplicationLauncher", "/Lifecycle",
@@ -321,8 +421,8 @@ def serve(request):
                 if not Gtk.init_check()[0]:
                     return False
                 dialog = Gtk.MessageDialog(message_type=Gtk.MessageType.ERROR, buttons=Gtk.ButtonsType.CLOSE,
-                                           text="Update in Place")
-                dialog.set_title("Update in Place")
+                                           text="Update Terminal")
+                dialog.set_title("Update Terminal")
                 dialog.format_secondary_text(backend.status["message"] + "\n\nRecovery commands: " +
                                              str(backend.status.get("backup", "unavailable")))
                 dialog.connect("response", lambda widget, response: (widget.destroy(), loop.quit()))

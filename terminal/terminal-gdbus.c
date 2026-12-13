@@ -519,7 +519,8 @@ terminal_gdbus_update (TerminalApp *app, GDBusConnection *connection, const gcha
       if (g_str_equal (method, "UpdateInPlaceWithConsent") && !confirmed)
         g_dbus_method_invocation_return_error (invocation, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
                                               "Explicit terminal update consent is required");
-      else if (terminal_gdbus_window_restarting (window))
+      else if (terminal_gdbus_window_restarting (window)
+               || terminal_update_is_application_pending (GTK_WINDOW (window)))
         g_dbus_method_invocation_return_error (invocation, G_IO_ERROR, G_IO_ERROR_BUSY,
                                               "A program replacement is already using this window");
       else if (!terminal_build_monitor_has_update (monitor) && !terminal_update_is_pending (GTK_WINDOW (window)))

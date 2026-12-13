@@ -66,7 +66,7 @@ setup (Fixture *fixture, gconstpointer data)
 }
 
 static void
-start (Fixture *fixture, const gchar *const *arguments)
+start_with_executable (Fixture *fixture, const gchar *executable, const gchar *const *arguments)
 {
   gint slave;
   fixture->master = posix_openpt (O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
@@ -86,7 +86,7 @@ start (Fixture *fixture, const gchar *const *arguments)
           _exit (126);
       close (slave);
       close (fixture->master);
-      execv (arguments[0], (gchar *const *) arguments);
+      execv (executable, (gchar *const *) arguments);
       _exit (127);
     }
   close (slave);
@@ -96,6 +96,12 @@ start (Fixture *fixture, const gchar *const *arguments)
     iterate (10);
   g_assert_cmpint (tcgetpgrp (fixture->master), >, 1);
   terminal_application_monitor_set_target (fixture->monitor, fixture->master, fixture->child);
+}
+
+static void
+start (Fixture *fixture, const gchar *const *arguments)
+{
+  start_with_executable (fixture, arguments[0], arguments);
 }
 
 static void
@@ -299,6 +305,20 @@ invalid_candidate (Fixture *fixture, gconstpointer data)
 }
 
 static void
+pi_process_title (Fixture *fixture, gconstpointer extra_argument)
+{
+  const gchar *arguments[] = { "pi", "", "", extra_argument, NULL };
+  copy_image (APPLICATION_FIXTURE, fixture->wrapper);
+  start_with_executable (fixture, fixture->wrapper, arguments);
+  if (extra_argument != NULL)
+    iterate (200);
+  const gchar *expected = extra_argument == NULL ? "pi" : NULL;
+  wait_label (fixture, expected);
+  g_assert_cmpstr (terminal_application_monitor_get_update_target (fixture->monitor, NULL, NULL),
+                   ==, expected);
+}
+
+static void
 retarget (Fixture *fixture, gconstpointer data)
 {
   gchar *one = g_build_filename (fixture->directory, "one", NULL);
@@ -345,6 +365,12 @@ through_tmux (Fixture *fixture, gconstpointer data)
                                "new-session", "-s", "test", fixture->program, "--hold", NULL };
   start (fixture, arguments);
   wait_label (fixture, "codex");
+  GPid program_pid;
+  guint64 start_ticks;
+  g_assert_cmpstr (terminal_application_monitor_get_update_target (fixture->monitor, &program_pid, &start_ticks),
+                   ==, "codex");
+  g_assert_cmpint (program_pid, !=, fixture->child);
+  g_assert_cmpuint (start_ticks, >, 0);
   copy_image (APPLICATION_FIXTURE_NEXT, fixture->program);
   gchar *expected = g_strconcat (struck_codex, " - Terminal", NULL);
   wait_title (fixture, "codex - Terminal", expected);
@@ -352,6 +378,7 @@ through_tmux (Fixture *fixture, gconstpointer data)
   const gchar *new_window[] = { "new-window", "-t", "test:", "-n", "interpreter", fixture->wrapper, "--hold", NULL };
   tmux_command (fixture, new_window);
   wait_label (fixture, NULL);
+  g_assert_null (terminal_application_monitor_get_update_target (fixture->monitor, NULL, NULL));
   g_assert_false (terminal_application_monitor_is_stale (fixture->monitor));
   const gchar *select_window[] = { "select-window", "-t", "test:0", NULL };
   tmux_command (fixture, select_window);
@@ -419,6 +446,28 @@ title_with_retired_agy (void)
 }
 
 static void
+title_with_pi_glyph (void)
+{
+  const gchar *direct = "\317\200 - ~/project";
+  const gchar *direct_stale = "\317\200\314\266 - ~/project";
+  const gchar *tmux = "tmux - \317\200 - ~/project";
+  const gchar *tmux_stale = "tmux - \317\200\314\266 - ~/project";
+  g_autofree gchar *first = terminal_application_title_format (direct, "pi", TRUE);
+  g_autofree gchar *second = terminal_application_title_format (tmux, "pi", TRUE);
+  g_autofree gchar *repeat = terminal_application_title_format (tmux_stale, "pi", TRUE);
+  g_autofree gchar *fresh = terminal_application_title_format (tmux_stale, "pi", FALSE);
+  g_autofree gchar *ascii = terminal_application_title_format ("pi - ~/project", "pi", TRUE);
+  g_autofree gchar *incidental = terminal_application_title_format ("Math: \317\200 notes", "pi", TRUE);
+
+  g_assert_cmpstr (first, ==, direct_stale);
+  g_assert_cmpstr (second, ==, tmux_stale);
+  g_assert_cmpstr (repeat, ==, tmux_stale);
+  g_assert_cmpstr (fresh, ==, tmux);
+  g_assert_cmpstr (ascii, ==, "p\314\266i\314\266 - ~/project");
+  g_assert_cmpstr (incidental, ==, "p\314\266i\314\266 - Math: \317\200 notes");
+}
+
+static void
 title_with_directory (void)
 {
   const gchar *input[] = { "fish ~", "fish ~ - Terminal", "fish ~/repos/project - Terminal",
@@ -472,6 +521,7 @@ main (int argc, char **argv)
   g_setenv ("TERM", "xterm-256color", TRUE);
   g_test_add_func ("/application/title-format", title_format);
   g_test_add_func ("/application/title-with-retired-agy", title_with_retired_agy);
+  g_test_add_func ("/application/title-with-pi-glyph", title_with_pi_glyph);
   g_test_add_func ("/application/title-with-directory", title_with_directory);
   g_test_add ("/application/replacement-and-rollback", Fixture, NULL, setup, replacement, teardown);
   g_test_add ("/application/exec-in-same-pid", Fixture, GINT_TO_POINTER (1), setup, replacement, teardown);
@@ -480,6 +530,8 @@ main (int argc, char **argv)
   g_test_add ("/application/ambiguous-runtime-children", Fixture, GINT_TO_POINTER (1), setup, wrapped, teardown);
   g_test_add ("/application/native-plus-interpreted-ambiguous", Fixture, GINT_TO_POINTER (2), setup, wrapped, teardown);
   g_test_add ("/application/interpreted-unknown", Fixture, "node", setup, unsupported, teardown);
+  g_test_add ("/application/pi-padded-title", Fixture, NULL, setup, pi_process_title, teardown);
+  g_test_add ("/application/pi-with-extra-argument", Fixture, "other.js", setup, pi_process_title, teardown);
   g_test_add ("/application/remote-unknown", Fixture, "ssh", setup, unsupported, teardown);
   g_test_add ("/application/invalid-candidate-never-executed", Fixture, NULL, setup, invalid_candidate, teardown);
   g_test_add ("/application/launch-symlink-retarget", Fixture, NULL, setup, retarget, teardown);

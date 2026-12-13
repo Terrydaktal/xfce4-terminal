@@ -11,8 +11,8 @@
 typedef enum
 {
   TMUX,
-  CONFIRM_CANCEL,
-  CONFIRM_ACCEPT,
+  AUTO_FISH,
+  AUTO_NON_TMUX,
   WRONG_UUID,
   WRONG_PID,
   WRONG_OPERATION,
@@ -20,12 +20,16 @@ typedef enum
   REFUSED,
   RETARGET,
   CLOSE_PREPARING,
-  CLOSE_CONFIRMING,
+  PRECONFIRMED_API,
   NO_SERVICE,
   START_FAILED,
   COMPLETED_FAILURE,
   NO_UPDATE,
-  UNAVAILABLE_TARGET
+  UNAVAILABLE_TARGET,
+  APPLICATION_CODEX,
+  APPLICATION_PI,
+  APPLICATION_FISH,
+  APPLICATION_AGY
 } Scenario;
 
 typedef struct
@@ -155,12 +159,30 @@ teardown (Fixture *fixture, gconstpointer data)
 static void
 test_update (Fixture *fixture, gconstpointer data)
 {
-  terminal_update_in_place (fixture->window, fixture->uuid, fixture->monitor);
-  terminal_update_in_place (fixture->window, fixture->uuid, fixture->monitor);
+  gboolean application = fixture->scenario >= APPLICATION_CODEX;
+  if (application)
+    {
+      const gchar *names[] = { "codex", "pi", "fish", "agy" };
+      const gchar *name = names[fixture->scenario - APPLICATION_CODEX];
+      terminal_update_application (fixture->window, fixture->uuid, fixture->uuid,
+                                   name, "Update Application", getpid (), 44);
+      terminal_update_application (fixture->window, fixture->uuid, fixture->uuid,
+                                   name, "Update Application", getpid (), 44);
+    }
+  else if (fixture->scenario == PRECONFIRMED_API)
+    terminal_update_in_place_confirmed (fixture->window, fixture->uuid, fixture->monitor);
+  else
+    {
+      terminal_update_in_place (fixture->window, fixture->uuid, fixture->monitor);
+      terminal_update_in_place (fixture->window, fixture->uuid, fixture->monitor);
+    }
   g_assert_true (terminal_update_is_pending (fixture->window));
-  g_assert_true (
-    g_str_has_prefix (terminal_update_get_service (fixture->window),
-                      "org.xfce.Terminal5.Update.i"));
+  if (application)
+    g_assert_cmpstr (terminal_update_get_service (fixture->window), ==, "");
+  else
+    g_assert_true (
+      g_str_has_prefix (terminal_update_get_service (fixture->window),
+                        "org.xfce.Terminal5.Update.i"));
   g_assert_false (terminal_update_authorize_close (
     fixture->window, "wrong-service", ":9999.9"));
   gint64 deadline = g_get_monotonic_time () + 12 * G_TIME_SPAN_SECOND;
@@ -174,31 +196,12 @@ test_update (Fixture *fixture, gconstpointer data)
         break;
     }
   GtkWidget *dialog = find_dialog (fixture);
-  if (fixture->scenario == CONFIRM_CANCEL
-      || fixture->scenario == CONFIRM_ACCEPT || fixture->scenario == RETARGET
-      || fixture->scenario == CLOSE_CONFIRMING)
-    {
-      g_assert_nonnull (dialog);
-      g_assert_cmpuint (count (fixture, "starts"), ==, 0);
-      if (fixture->scenario == CLOSE_CONFIRMING)
-        gtk_widget_destroy (GTK_WIDGET (fixture->window));
-      else
-        {
-          if (fixture->scenario == RETARGET)
-            {
-              g_assert_cmpint (g_unlink (fixture->alias), ==, 0);
-              g_assert_cmpint (symlink ("/usr/bin/true", fixture->alias), ==,
-                               0);
-            }
-          gtk_dialog_response (GTK_DIALOG (dialog),
-                               fixture->scenario == CONFIRM_CANCEL
-                                 ? GTK_RESPONSE_CANCEL
-                                 : GTK_RESPONSE_ACCEPT);
-        }
-    }
-  else if (fixture->scenario == CLOSE_PREPARING)
+  if (fixture->scenario == CLOSE_PREPARING)
     gtk_widget_destroy (GTK_WIDGET (fixture->window));
-  else if (fixture->scenario != TMUX)
+  else if (fixture->scenario == TMUX || fixture->scenario == AUTO_FISH
+           || fixture->scenario == AUTO_NON_TMUX || fixture->scenario == PRECONFIRMED_API || application)
+    g_assert_null (dialog);
+  else
     g_assert_nonnull (dialog);
   deadline = g_get_monotonic_time () + 10 * G_TIME_SPAN_SECOND;
   while (terminal_update_is_pending (fixture->window)
@@ -209,13 +212,15 @@ test_update (Fixture *fixture, gconstpointer data)
                     fixture->scenario == NO_SERVICE ? 0 : 1);
   g_assert_cmpuint (count (fixture, "starts"), ==,
                     fixture->scenario == TMUX
-                        || fixture->scenario == CONFIRM_ACCEPT
+                        || fixture->scenario == AUTO_FISH
+                        || fixture->scenario == AUTO_NON_TMUX
+                        || fixture->scenario == PRECONFIRMED_API
+                        || application
                         || fixture->scenario == START_FAILED
                         || fixture->scenario == COMPLETED_FAILURE
                       ? 1
                       : 0);
-  if (fixture->scenario != CLOSE_PREPARING
-      && fixture->scenario != CLOSE_CONFIRMING)
+  if (fixture->scenario != CLOSE_PREPARING)
     g_assert_true (gtk_widget_get_visible (GTK_WIDGET (fixture->window)));
 }
 
@@ -243,8 +248,8 @@ terminal_update_register_tests (const char *executable)
 {
   candidate = executable;
   static const gchar *names[] = { "tmux-preserves-programs",
-                                  "cancel-non-tmux",
-                                  "confirm-non-tmux",
+                                  "one-click-fish",
+                                  "one-click-non-tmux",
                                   "wrong-uuid",
                                   "wrong-pid",
                                   "wrong-operation",
@@ -252,7 +257,7 @@ terminal_update_register_tests (const char *executable)
                                   "refused-window",
                                   "launch-target-changed",
                                   "close-during-preparation",
-                                  "close-during-confirmation",
+                                  "preconfirmed-api-no-dialog",
                                   "helper-unavailable",
                                   "start-refused",
                                   "completed-with-failed-window" };
@@ -261,6 +266,13 @@ terminal_update_register_tests (const char *executable)
       gchar *path = g_strconcat ("/terminal/update/", names[i], NULL);
       g_test_add (path, Fixture, GUINT_TO_POINTER (i), setup, test_update,
                   teardown);
+      g_free (path);
+    }
+  static const gchar *applications[] = { "codex", "pi", "fish", "agy" };
+  for (guint i = 0; i < G_N_ELEMENTS (applications); i++)
+    {
+      gchar *path = g_strconcat ("/terminal/update/one-click-", applications[i], "-application", NULL);
+      g_test_add (path, Fixture, GUINT_TO_POINTER (APPLICATION_CODEX + i), setup, test_update, teardown);
       g_free (path);
     }
   g_test_add ("/terminal/update/no-new-build", Fixture,

@@ -169,7 +169,7 @@ Application Launcher's `freshness-service` example with `cargo build --release
 absolute executable path when running those tests. The example serves the real
 daemon module on the private bus and is not installed as a user service.
 
-### Update in Place
+### Updating From the Context Menu
 
 Application Launcher can separately replace a supported program in an existing
 tab through `PrepareTabRestart(tab_uuid, child_pid, argv, cwd)`, followed by
@@ -184,7 +184,7 @@ must separately verify program/session recovery and absence of unrelated jobs.
 Whole-window updates and tab replacement cannot operate on the same window
 concurrently. This API is acquired only by running the rebuilt terminal binary.
 
-Right-click anywhere in a normal terminal window and choose **Update in Place**
+Right-click anywhere in a normal terminal window and choose **Update Terminal**
 to replace that whole window with the current local launch target. The action
 always remains visible: it is greyed out when the target matches the running
 build, has not been checked yet, or is missing, incomplete, unreadable or not
@@ -192,6 +192,23 @@ executable, and enabled when a different usable build is detected. An open menu
 tracks the build monitor's background availability checks; no disk reads or
 version commands run on the GTK thread. The stale title can remain marked while
 an update target is temporarily unavailable, but the restart action stays disabled.
+
+**Update Codex**, **Update Fish**, **Update Pi** or **Update agy** instead updates the
+detected foreground program without replacing the terminal window. In tmux, the
+entry follows the active pane's program, not the tmux client or server. It is
+hidden when there is no supported target, and disabled when the application is
+current or its update status is unknown. Pi is checked against its process-bound
+runtime and extension receipt, not Node's ELF. Preview and execution recheck it
+and refuse redundant updates even from an older terminal menu.
+The menu click authorizes the update without another confirmation dialog. The
+daemon still verifies the exact process. If preview reports busy or unverified
+Codex activity, nothing restarts. The launcher GUI need not be open.
+
+Pi updates reuse a compatible Radiance supervisor through Pi's private,
+exact-session restart endpoint, preserving the unsent draft. Older Pi processes
+without that endpoint, changed supervisor components and pinned launchers use
+full replacement. After a cooperative request is sent, failures are reported
+without attempting another disruptive restart.
 
 The terminal owns window/tab/PTY mechanics, not application restart policy. Its
 bundled `terminal/update/terminal-update-helper.py` runs in an independent user
@@ -217,10 +234,11 @@ the optional `terminal_title` field for this purpose. When an older terminal
 cannot supply it, htop/nvtop get a command-and-directory fallback. Literal `%`
 characters are not interpreted as title templates; control sequences and
 oversized titles are rejected before starting the replacement.
-For non-tmux or mixed windows, the native menu confirmation explains that other programs will
+All update menu actions start after verification without a confirmation dialog;
+the menu click authorizes the operation. For non-tmux or mixed windows, programs
 restart/resume and terminal scrollback, shell variables and unsaved/in-flight
-work will be lost. Explicit consent already collected by the launcher is accepted
-without a second native dialog. Supported replay includes Fish/Bash/Zsh shells,
+work can be lost. Failure dialogs still report refused or unsuccessful updates.
+Supported replay includes Fish/Bash/Zsh shells,
 htop, nvtop and Codex's exact recoverable session ID. Arbitrary
 programs, SSH jobs, incomplete metadata and ambiguous window identities are
 refused rather than guessed. An ordinary app cannot have its process memory
@@ -276,7 +294,7 @@ Application Launcher's daemon can also replace older windows without `UpdateInPl
 or `HoldForUpdate`, using normal CLI startup and exact KWin placement/close.
 The terminal's own update menu selects this same compatibility backend when its
 running process lacks window-hold support; no one-time manual restart is required.
-Its helper continues to provide confirmation and status while the daemon verifies
+Its helper continues to provide authorization and status while the daemon verifies
 the exact original window, tabs and launch target before staging the replacement.
 `ListTerminals` remains useful read-only metadata, not an updater requirement.
 Without it, only a single unambiguous window/PTY session can be reconstructed;
@@ -411,8 +429,15 @@ keyboard or touch handling.
 
 ### Right-Click Menus With tmux
 
-The context menu starts with **Show Info** and **Update in Place**, followed by a
-separator and the link/open actions. **Show Info** opens Application Launcher's
+The context menu starts with **Show Info**, **Preferences**, **Update Terminal**,
+and an application update when applicable, followed by a separator and the
+link/open actions.
+Open Link appears directly above Open Tab in the same section, with a themed
+open icon. Paste Selection uses the themed paste icon.
+Link-specific copy actions (Copy Link Address, Copy Path or Copy Email Address)
+appear below Copy and Copy as HTML, before Copy All Scrollback. They use the
+themed copy icon even when menu images are otherwise disabled.
+**Show Info** opens Application Launcher's
 existing information window for this terminal, starting an info-only GUI if
 needed; only the information window is shown. Its menu icon uses the theme's
 monochrome symbolic information action. The request passes the terminal PID and

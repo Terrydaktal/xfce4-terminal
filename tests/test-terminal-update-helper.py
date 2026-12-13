@@ -24,6 +24,75 @@ mechanics = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(mechanics)
 
 
+class ProgramUpdateTests(unittest.TestCase):
+    JOB = "application-update-1797075030000-17"
+
+    def setUp(self):
+        self.process = dict(pid=123, start_ticks=456, application="codex")
+        self.backend = Mock()
+        self.backend.request = dict(owner_pid=111, owner_bus=":1.1", window_uuid="window",
+                                    window_title="Codex - Terminal", tab_uuid="tab", process=self.process)
+        self.backend.records.return_value = [dict(window_uuid="window", tab_uuid="tab", active=True)]
+        self.backend.kwin.return_value = dict(id="kwin-window")
+        self.backend.dbus.return_value = [":1.2"]
+        self.report = dict(operation_id=self.JOB, window_id="kwin-window", phase="ready",
+                           actions=[dict(id="program", eligible=True, message="Restart only Codex",
+                                         program=dict(identity=self.process.copy(), executable="/latest/codex"))])
+
+    def run_program(self, already_current=(False, False)):
+        completed = dict(self.report, phase="complete", message="Restarted")
+        self.backend.call.side_effect = [[json.dumps(dict(Ok=result))]
+                                         for result in [self.JOB, self.report, self.report, completed]]
+        with patch.object(mechanics, "identity", return_value=dict(start=456)), \
+                patch.object(mechanics.os.path, "samefile", side_effect=already_current):
+            mechanics.update_program(self.backend)
+
+    def test_program_update_uses_only_exact_process_action(self):
+        self.run_program()
+        calls = [call.args[3:] for call in self.backend.call.call_args_list]
+        self.assertEqual(calls[0], ("BeginProcessUpdatePreview", "(sits)", ("kwin-window", 123, 456, "codex")))
+        self.assertEqual(calls[2], ("StartApplicationUpdate", "(ssb)", (self.JOB, "program", True)))
+        self.backend.wait_for_confirmation.assert_called_once_with(300)
+        self.assertEqual([call.args[0]["phase"] for call in self.backend.publish.call_args_list],
+                         ["ready", "running", "complete"])
+        self.backend.replacement.assert_not_called()
+
+    def test_changed_tab_after_confirmation_is_not_restarted(self):
+        self.backend.wait_for_confirmation.side_effect = lambda _: self.backend.records.return_value[0].update(
+            tab_uuid="other-tab"
+        )
+        with self.assertRaisesRegex(processes.UpdateError, "target tab changed"):
+            self.run_program()
+        self.assertEqual(self.backend.call.call_count, 2)
+
+    def test_mismatched_process_is_never_confirmed(self):
+        self.report["actions"][0]["program"]["identity"]["start_ticks"] = 457
+        with self.assertRaisesRegex(processes.UpdateError, "different process"):
+            self.run_program()
+        self.backend.wait_for_confirmation.assert_not_called()
+        self.assertEqual(self.backend.call.call_count, 2)
+
+    def test_current_application_cannot_start_an_update(self):
+        with self.assertRaisesRegex(processes.UpdateError, "already runs the selected build"):
+            self.run_program(already_current=(True,))
+        self.backend.wait_for_confirmation.assert_not_called()
+        self.assertEqual(self.backend.call.call_count, 2)
+
+    def test_active_codex_is_not_interrupted_by_one_click_update(self):
+        self.report["actions"][0]["activity_warning"] = "1 Codex session(s) working may be interrupted."
+        with self.assertRaisesRegex(processes.UpdateError, "Retry when Codex is idle"):
+            self.run_program()
+        self.backend.wait_for_confirmation.assert_not_called()
+        self.backend.publish.assert_not_called()
+        self.assertEqual(self.backend.call.call_count, 2)
+
+    def test_build_becoming_current_after_confirmation_is_not_restarted(self):
+        with self.assertRaisesRegex(processes.UpdateError, "already runs the selected build"):
+            self.run_program(already_current=(False, True))
+        self.backend.wait_for_confirmation.assert_called_once_with(300)
+        self.assertEqual(self.backend.call.call_count, 2)
+
+
 def window():
     geometry = dict(x=731, y=1551, width=719, height=614)
     return dict(id="original", pid=123, title="Terminal", geometry=geometry, normal=geometry.copy(),

@@ -140,6 +140,34 @@ read_application (GPid pid)
   for (const gchar *p = application->label; *p != '\0'; p = g_utf8_next_char (p))
     if (g_unichar_iscntrl (g_utf8_get_char (p)))
       goto invalid;
+  if (g_str_has_prefix (application->label, "python3") && application->group == pid)
+    {
+      application->launch_path = terminal_application_opsec_viewer_path (pid);
+      if (application->launch_path != NULL)
+        {
+          g_free (application->label);
+          application->label = g_strdup ("opsec-pi");
+        }
+    }
+  else if (g_str_equal (application->label, "node") || g_str_equal (application->label, "nodejs"))
+    {
+      gsize size = 0;
+      gchar *arguments = read_proc (pid, "cmdline", 65536, &size);
+      /* Node's process title can leave the rest of its original argv zero-filled.
+       * Match the daemon's single nonempty "pi" argument, not its padded size. */
+      gsize offset = sizeof ("pi");
+      if (size >= offset && memcmp (arguments, "pi", offset) == 0)
+        {
+          while (offset < size && arguments[offset] == '\0')
+            offset++;
+          if (offset == size)
+            {
+              g_free (application->label);
+              application->label = g_strdup ("pi");
+            }
+        }
+      g_free (arguments);
+    }
   goto out;
 invalid:
   g_clear_pointer (&application, application_free);
@@ -150,6 +178,37 @@ out:
   return application;
 }
 
+gchar *
+terminal_application_opsec_viewer_path (GPid pid)
+{
+#ifdef __linux__
+  static const gchar prefix[] = "/usr/bin/python3\0-I\0";
+  gsize size = 0;
+  g_autofree gchar *arguments = read_proc (pid, "cmdline", 65536, &size);
+  if (size <= sizeof (prefix) - 1 || arguments[size - 1] != '\0'
+      || memcmp (arguments, prefix, sizeof (prefix) - 1) != 0)
+    return NULL;
+
+  const gchar *script = arguments + sizeof (prefix) - 1;
+  const gchar *operation = script + strlen (script) + 1;
+  if (operation >= arguments + size
+      || (strcmp (operation, "pi") != 0 && strcmp (operation, "pi-viewer-attach") != 0))
+    return NULL;
+
+  g_autofree gchar *entry = g_build_filename (g_get_home_dir (), ".local", "bin", "opsec-vm", NULL);
+  g_autofree gchar *launcher = g_file_test (entry, G_FILE_TEST_IS_SYMLINK) ? realpath (entry, NULL) : NULL;
+  if (launcher == NULL || !g_str_has_suffix (launcher, "/bin/opsec-vm"))
+    return NULL;
+  g_autofree gchar *bin = g_path_get_dirname (launcher);
+  g_autofree gchar *root = g_path_get_dirname (bin);
+  g_autofree gchar *viewer = g_build_filename (root, "vm", "client.py", NULL);
+  return strcmp (script, viewer) == 0 ? g_steal_pointer (&viewer) : NULL;
+#else
+  (void) pid;
+  return NULL;
+#endif
+}
+
 static gboolean
 same_application (const Application *a,
                   const Application *b)
@@ -158,7 +217,8 @@ same_application (const Application *a,
     return a == b;
   return a->pid == b->pid && a->start == b->start
          && a->image.st_dev == b->image.st_dev && a->image.st_ino == b->image.st_ino
-         && g_str_equal (a->executable, b->executable);
+         && g_str_equal (a->executable, b->executable)
+         && g_str_equal (a->label, b->label);
 }
 
 static gboolean
@@ -407,14 +467,9 @@ check_worker (GTask *task,
   if (application != NULL)
     {
       Application *after;
-      if (same_application (application, check->previous))
-        {
-          application->launch_path = g_strdup (check->previous->launch_path);
-        }
-      else
-        {
-          application->launch_path = launch_path (application);
-        }
+      if (application->launch_path == NULL)
+        application->launch_path = same_application (application, check->previous)
+          ? g_strdup (check->previous->launch_path) : launch_path (application);
       after = read_application (application->pid);
       if (!same_application (application, after)
           || tcgetpgrp (check->fd) != group)
@@ -532,6 +587,34 @@ terminal_application_monitor_get_label (TerminalApplicationMonitor *monitor)
   return monitor->application != NULL ? monitor->application->label : NULL;
 }
 
+const gchar *
+terminal_application_monitor_get_update_target (TerminalApplicationMonitor *monitor,
+                                                GPid *pid,
+                                                guint64 *start_ticks)
+{
+  const Application *application = monitor->application;
+  if (application == NULL)
+    return NULL;
+  const gchar *label = application->label;
+  if (g_str_has_prefix (label, "agy."))
+    {
+      const gchar *timestamp = label + strlen ("agy.");
+      gsize digits = strspn (timestamp, "0123456789");
+      if (digits > 0 && g_str_equal (timestamp + digits, ".old"))
+        label = "agy";
+    }
+  /* These are the backend's single-program recipes, not a detection allowlist.
+   * In particular, tmux is a container for its active pane, not a menu target. */
+  const gchar *supported[] = { "codex", "fish", "pi", "agy", "opsec-pi", NULL };
+  if (!g_strv_contains (supported, label))
+    return NULL;
+  if (pid != NULL)
+    *pid = application->pid;
+  if (start_ticks != NULL)
+    *start_ticks = application->start;
+  return label;
+}
+
 gboolean
 terminal_application_monitor_is_stale (TerminalApplicationMonitor *monitor)
 {
@@ -549,7 +632,7 @@ terminal_application_title_format (const gchar *title,
 {
   GString *result = g_string_new (NULL);
   gboolean found = FALSE;
-  gboolean is_agy;
+  gboolean is_agy, is_pi;
   if (label == NULL || label[0] == '\0' || !g_utf8_validate (label, -1, NULL)
       || !g_utf8_validate (title, -1, NULL))
     {
@@ -567,6 +650,7 @@ terminal_application_title_format (const gchar *title,
         label = "agy";
     }
   is_agy = g_str_equal (label, "agy");
+  is_pi = g_str_equal (label, "pi");
 
   for (const gchar *position = title; *position != '\0';)
     {
@@ -574,6 +658,9 @@ terminal_application_title_format (const gchar *title,
       const gchar *letter = label;
       const gchar *suffix;
       gboolean boundary = position == title || (position - title >= 3 && strncmp (position - 3, " - ", 3) == 0);
+      /* Pi uses the Greek letter pi as the application component of its title. */
+      if (is_pi && boundary && g_unichar_tolower (g_utf8_get_char (cursor)) == 0x03c0)
+        letter = "\317\200";
       while (boundary && *letter != '\0' && *cursor != '\0'
              && g_unichar_tolower (g_utf8_get_char (letter)) == g_unichar_tolower (g_utf8_get_char (cursor)))
         {
@@ -624,7 +711,8 @@ gchar *
 terminal_application_monitor_format_title (TerminalApplicationMonitor *monitor,
                                            const gchar *title)
 {
-  if (monitor->application == NULL || !terminal_freshness_client_is_known (monitor->freshness))
+  if (monitor->application == NULL || g_str_equal (monitor->application->label, "opsec-pi")
+      || !terminal_freshness_client_is_known (monitor->freshness))
     return g_strdup (title);
   return terminal_application_title_format (title, terminal_application_monitor_get_label (monitor),
                                             terminal_application_monitor_is_stale (monitor));
