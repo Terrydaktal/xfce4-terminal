@@ -192,6 +192,82 @@ context_through_tmux (Fixture *fixture,
   g_free (root);
 }
 
+static void
+context_through_opsec_viewer (Fixture *fixture,
+                              gconstpointer data)
+{
+#ifdef __linux__
+  const gchar *operation = data;
+  gboolean native = strcmp (operation, "pi-viewer-identity") != 0;
+  g_autofree gchar *bin = g_build_filename (g_get_home_dir (), ".local", "bin", NULL);
+  g_autofree gchar *entry = g_build_filename (bin, "opsec-vm", NULL);
+  g_autofree gchar *root = g_dir_make_tmp ("xfce-opsec-context-menu-XXXXXX", NULL);
+  g_autofree gchar *launcher_bin = g_build_filename (root, "bin", NULL);
+  g_autofree gchar *launcher = g_build_filename (launcher_bin, "opsec-vm", NULL);
+  g_autofree gchar *vm = g_build_filename (root, "vm", NULL);
+  g_autofree gchar *script = g_build_filename (vm, "client.py", NULL);
+  g_autoptr (GString) bytes = g_string_new (NULL);
+  guint menus = 0;
+  pid_t child;
+
+  if (!g_file_test ("/usr/bin/python3", G_FILE_TEST_IS_EXECUTABLE))
+    {
+      g_test_skip ("Opsec viewer fixture requires /usr/bin/python3");
+      return;
+    }
+  g_assert_cmpint (g_mkdir_with_parents (bin, 0700), ==, 0);
+  g_assert_cmpint (g_mkdir (launcher_bin, 0700), ==, 0);
+  g_assert_cmpint (g_mkdir (vm, 0700), ==, 0);
+  g_assert_true (g_file_set_contents (launcher, "", 0, NULL));
+  g_assert_cmpint (symlink (launcher, entry), ==, 0);
+  /* Stand in for the guest's tmux mouse reports without contacting a VM. */
+  g_assert_true (g_file_set_contents (script,
+                                     "import os, tty\n"
+                                     "os.set_blocking(0, True)\n"
+                                     "tty.setraw(0)\n"
+                                     "os.write(1, b'\\x1b[?1002h\\x1b[?1006hCONTEXT-READY\\r\\n')\n"
+                                     "while os.read(0, 1024): pass\n", -1, NULL));
+  g_object_set (fixture->preferences,
+                "misc-hyperlink-open-button", 1u,
+                "misc-right-click-action", TERMINAL_RIGHT_CLICK_ACTION_CONTEXT_MENU,
+                NULL);
+  child = fork ();
+  g_assert_cmpint (child, >=, 0);
+  if (child == 0)
+    {
+      if (setsid () < 0 || ioctl (fixture->slave, TIOCSCTTY, 0) < 0)
+        _exit (126);
+      for (int fd = 0; fd <= 2; fd++)
+        if (dup2 (fixture->slave, fd) < 0)
+          _exit (126);
+      execl ("/usr/bin/python3", "/usr/bin/python3", "-I", script, operation, "/workspace", NULL);
+      _exit (127);
+    }
+  gboolean viewer_ready = ready (fixture);
+  g_signal_connect (fixture->widget, "context-menu", G_CALLBACK (menu_requested), &menus);
+  g_signal_connect (fixture->widget, "commit", G_CALLBACK (committed), bytes);
+  if (viewer_ready)
+    right_click (fixture, 0);
+  g_signal_handlers_disconnect_by_data (fixture->widget, &menus);
+  g_signal_handlers_disconnect_by_data (fixture->widget, bytes);
+  kill (child, SIGTERM);
+  waitpid (child, NULL, 0);
+  g_assert_cmpint (g_unlink (entry), ==, 0);
+  remove_test_directory (root);
+
+  g_assert_true (viewer_ready);
+  g_assert_cmpuint (menus, ==, native ? 1 : 0);
+  if (native)
+    g_assert_cmpuint (bytes->len, ==, 0);
+  else
+    g_assert_nonnull (strstr (bytes->str, "\033[<2;"));
+#else
+  (void) fixture;
+  (void) data;
+  g_test_skip ("Opsec viewer detection requires Linux procfs");
+#endif
+}
+
 int
 main (int argc,
       char **argv)
@@ -238,6 +314,9 @@ main (int argc,
   g_test_add ("/context/tmux/application", Fixture, "application", setup, context_through_tmux, teardown);
   g_test_add ("/context/tmux/shift", Fixture, "shift", setup, context_through_tmux, teardown);
   g_test_add ("/context/tmux/history", Fixture, "history", setup, context_through_tmux, teardown);
+  g_test_add ("/context/opsec/launch", Fixture, "pi", setup, context_through_opsec_viewer, teardown);
+  g_test_add ("/context/opsec/reattach", Fixture, "pi-viewer-attach", setup, context_through_opsec_viewer, teardown);
+  g_test_add ("/context/opsec/other-operation", Fixture, "pi-viewer-identity", setup, context_through_opsec_viewer, teardown);
   int result = g_test_run ();
   g_free (self);
   return result;

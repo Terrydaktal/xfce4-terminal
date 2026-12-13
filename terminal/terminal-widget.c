@@ -238,6 +238,8 @@ terminal_widget_click_open_parent_from_event (TerminalWidget *widget,
                                               GdkEventButton *event);
 static gchar *
 terminal_widget_get_current_directory_path (TerminalWidget *widget);
+static pid_t
+terminal_widget_tmux_client_for_pty (VtePty *pty);
 static gchar *
 terminal_widget_selected_existing_path_uri (TerminalWidget *widget);
 static void
@@ -1052,22 +1054,21 @@ typedef enum
 
 
 
+static gboolean
+terminal_widget_process_is_tmux (pid_t pid)
+{
+  g_autofree gchar *path = g_strdup_printf ("/proc/%d/exe", (gint) pid);
+  g_autofree gchar *executable = g_file_read_link (path, NULL);
+  g_autofree gchar *basename = executable != NULL ? g_path_get_basename (executable) : NULL;
+  return g_strcmp0 (basename, "tmux") == 0 || g_strcmp0 (basename, "tmux (deleted)") == 0;
+}
+
 static TerminalForegroundApplication
 terminal_widget_process_application (pid_t pid)
 {
-  gchar *path = g_strdup_printf ("/proc/%d/exe", (gint) pid);
-  gchar *executable = g_file_read_link (path, NULL);
-  gchar *basename = executable != NULL ? g_path_get_basename (executable) : NULL;
-  gboolean is_tmux = g_strcmp0 (basename, "tmux") == 0
-                     || g_strcmp0 (basename, "tmux (deleted)") == 0;
-
-  g_free (basename);
-  g_free (executable);
-  g_free (path);
-
   /* Check the executable first: `tmux new-session codex` is still tmux,
    * and its active pane may later be running something other than Codex. */
-  if (is_tmux)
+  if (terminal_widget_process_is_tmux (pid))
     return TERMINAL_FOREGROUND_TMUX;
   if (terminal_widget_process_looks_like_codex (pid))
     return TERMINAL_FOREGROUND_CODEX;
@@ -1148,53 +1149,123 @@ gboolean
 terminal_widget_foreground_process_is_codex (TerminalWidget *widget)
 {
   VtePty *pty = vte_terminal_get_pty (VTE_TERMINAL (widget));
-  TerminalForegroundApplication application;
-  pid_t pgrp;
-  gint fd;
+  pid_t client = terminal_widget_tmux_client_for_pty (pty);
 
-  if (!VTE_IS_PTY (pty) || (fd = vte_pty_get_fd (pty)) < 0)
-    return FALSE;
-  pgrp = tcgetpgrp (fd);
-  if (pgrp <= 0)
-    return FALSE;
-  application = terminal_widget_process_group_application (pgrp);
-  if (application == TERMINAL_FOREGROUND_TMUX)
+  if (client > 0)
     {
-      /* Image-only paste must reach the agent in this client's active pane,
-       * not another pane or a Codex command mentioned in tmux's arguments.
-       * The existing resolver is bounded and fails closed on unknown clients. */
-      pgrp = terminal_tmux_pane_foreground_pid (pgrp);
-      application = pgrp > 0 ? terminal_widget_process_group_application (pgrp)
-                            : TERMINAL_FOREGROUND_OTHER;
+      /* The restore shell may own the foreground group; ask the actual
+       * attached tmux client for its pane, not the shell or another viewer. */
+      pid_t foreground = terminal_tmux_pane_foreground_pid (client);
+      return foreground > 0
+             && terminal_widget_process_group_application (foreground) == TERMINAL_FOREGROUND_CODEX;
     }
-  return application == TERMINAL_FOREGROUND_CODEX;
+  return terminal_widget_foreground_application (widget) == TERMINAL_FOREGROUND_CODEX;
+}
+
+static pid_t
+terminal_widget_find_group_tmux (pid_t parent, pid_t group, guint depth, guint *budget)
+{
+  g_autofree gchar *path = g_strdup_printf ("/proc/%d/task/%d/children", (gint) parent, (gint) parent);
+  g_autofree gchar *children = NULL;
+  if (depth == 0 || *budget == 0 || !g_file_get_contents (path, &children, NULL, NULL))
+    return -1;
+
+  for (const gchar *next = children; *budget > 0;)
+    {
+      gchar *end;
+      gint64 value = g_ascii_strtoll (next, &end, 10);
+      if (end == next || value <= 0 || value > G_MAXINT)
+        break;
+      next = end;
+      --*budget;
+      pid_t child = (pid_t) value;
+      if (getpgid (child) != group)
+        continue;
+      if (terminal_widget_process_is_tmux (child))
+        return child;
+      pid_t found = terminal_widget_find_group_tmux (child, group, depth - 1, budget);
+      if (found > 0)
+        return found;
+    }
+  return -1;
+}
+
+static pid_t
+terminal_widget_tmux_client_for_pty (VtePty *pty)
+{
+  int fd = pty != NULL ? vte_pty_get_fd (pty) : -1;
+  pid_t group = fd >= 0 ? tcgetpgrp (fd) : -1;
+  guint budget = 32;
+
+  if (group <= 0)
+    return -1;
+  if (terminal_widget_process_is_tmux (group))
+    return group;
+
+  /* A non-interactive restore shell can retain the foreground group while
+   * tmux is attached as its child. Avoid a system-wide scan on mouse events. */
+  pid_t client = terminal_widget_find_group_tmux (group, group, 4, &budget);
+  return client > 0 && tcgetpgrp (fd) == group && getpgid (client) == group ? client : -1;
 }
 
 static gboolean
 terminal_widget_tmux_uses_native_context_menu (TerminalWidget *widget)
 {
   VtePty *pty = vte_terminal_get_pty (VTE_TERMINAL (widget));
-  int fd = pty != NULL ? vte_pty_get_fd (pty) : -1;
-  pid_t pgrp = fd >= 0 ? tcgetpgrp (fd) : -1;
+  pid_t client = terminal_widget_tmux_client_for_pty (pty);
 
-  return pgrp > 0
-         && terminal_widget_process_application (pgrp) == TERMINAL_FOREGROUND_TMUX
-         && terminal_tmux_uses_native_context_menu (pgrp);
+  return client > 0 && terminal_tmux_uses_native_context_menu (client);
+}
+
+static gboolean
+terminal_widget_opsec_viewer_uses_native_context_menu (TerminalWidget *widget)
+{
+#ifdef __linux__
+  static const gchar prefix[] = "/usr/bin/python3\0-I\0";
+  VtePty *pty = vte_terminal_get_pty (VTE_TERMINAL (widget));
+  gint fd = pty != NULL ? vte_pty_get_fd (pty) : -1;
+  pid_t group = fd >= 0 ? tcgetpgrp (fd) : -1;
+
+  if (group <= 0)
+    return FALSE;
+
+  g_autofree gchar *proc = g_strdup_printf ("/proc/%d/cmdline", (gint) group);
+  g_autofree gchar *cmdline = NULL;
+  gsize size;
+  if (!g_file_get_contents (proc, &cmdline, &size, NULL)
+      || size <= sizeof (prefix) - 1 || cmdline[size - 1] != '\0'
+      || memcmp (cmdline, prefix, sizeof (prefix) - 1) != 0)
+    return FALSE;
+
+  const gchar *script = cmdline + sizeof (prefix) - 1;
+  const gchar *operation = script + strlen (script) + 1;
+  if (operation >= cmdline + size
+      || (strcmp (operation, "pi") != 0 && strcmp (operation, "pi-viewer-attach") != 0))
+    return FALSE;
+
+  /* Match the installed Pi viewer, not an arbitrary SSH command or tab title. */
+  g_autofree gchar *entry = g_build_filename (g_get_home_dir (), ".local", "bin", "opsec-vm", NULL);
+  g_autofree gchar *launcher = g_file_test (entry, G_FILE_TEST_IS_SYMLINK) ? realpath (entry, NULL) : NULL;
+  if (launcher == NULL || !g_str_has_suffix (launcher, "/bin/opsec-vm"))
+    return FALSE;
+
+  g_autofree gchar *bin = g_path_get_dirname (launcher);
+  g_autofree gchar *root = g_path_get_dirname (bin);
+  g_autofree gchar *viewer = g_build_filename (root, "vm", "client.py", NULL);
+  return strcmp (script, viewer) == 0 && tcgetpgrp (fd) == group && getpgid (group) == group;
+#else
+  (void) widget;
+  return FALSE;
+#endif
 }
 
 gboolean
 terminal_widget_copy_tmux_selection (TerminalWidget *widget)
 {
   VtePty *pty = vte_terminal_get_pty (VTE_TERMINAL (widget));
-  pid_t pgrp;
-  gint fd;
+  pid_t client = terminal_widget_tmux_client_for_pty (pty);
 
-  if (!VTE_IS_PTY (pty) || (fd = vte_pty_get_fd (pty)) < 0)
-    return FALSE;
-  pgrp = tcgetpgrp (fd);
-  if (pgrp <= 0 || terminal_widget_process_application (pgrp) != TERMINAL_FOREGROUND_TMUX)
-    return FALSE;
-  return terminal_tmux_copy_selection (pgrp);
+  return client > 0 && terminal_tmux_copy_selection (client);
 }
 
 
@@ -3037,7 +3108,7 @@ terminal_widget_delegate_tmux_drag (TerminalWidget *widget, pid_t client,
       /* Seed the old server's normal drag once; subsequent wheel, motion
        * and release are the real VTE reports, with no further queries. */
       VtePty *pty = vte_terminal_get_pty (VTE_TERMINAL (widget));
-      if (pty != NULL && tcgetpgrp (vte_pty_get_fd (pty)) == client)
+      if (terminal_widget_tmux_client_for_pty (pty) == client)
         vte_terminal_feed_child (VTE_TERMINAL (widget), legacy_mouse, -1);
     }
   return TRUE;
@@ -3067,8 +3138,8 @@ terminal_widget_scroll_event (GtkWidget *widget, GdkEventScroll *event)
           && (modifiers == 0 || rectangle))
         {
           VtePty *pty = vte_terminal_get_pty (terminal);
-          pid_t client = pty != NULL ? tcgetpgrp (vte_pty_get_fd (pty)) : -1;
-          if (client > 0 && terminal_widget_process_application (client) == TERMINAL_FOREGROUND_TMUX
+          pid_t client = terminal_widget_tmux_client_for_pty (pty);
+          if (client > 0
               && !terminal_widget_delegate_tmux_drag (terminal_widget, client,
                                                        sx, sy, ex, ey, rectangle, beginning, reverse))
             return TRUE; /* A redraw would dislodge the untransferred selection. */
@@ -3090,8 +3161,8 @@ terminal_widget_scroll_event (GtkWidget *widget, GdkEventScroll *event)
       && vte_terminal_get_selection_bounds (terminal, &sx, &sy, &ex, &ey, &rectangle))
     {
       VtePty *pty = vte_terminal_get_pty (terminal);
-      pid_t client = pty != NULL ? tcgetpgrp (vte_pty_get_fd (pty)) : -1;
-      if (client > 0 && terminal_widget_process_application (client) == TERMINAL_FOREGROUND_TMUX)
+      pid_t client = terminal_widget_tmux_client_for_pty (pty);
+      if (client > 0)
         {
           gchar *pane = terminal_tmux_retain_selection (client, sx, sy, ex, ey, rectangle);
           if (pane != NULL)
@@ -3209,8 +3280,8 @@ terminal_widget_motion_notify_event (GtkWidget *widget,
           &sx, &sy, &ex, &ey, &rectangle, &beginning, &reverse))
         {
           VtePty *pty = vte_terminal_get_pty (terminal);
-          pid_t client = pty != NULL ? tcgetpgrp (vte_pty_get_fd (pty)) : -1;
-          if (client > 0 && terminal_widget_process_application (client) == TERMINAL_FOREGROUND_TMUX)
+          pid_t client = terminal_widget_tmux_client_for_pty (pty);
+          if (client > 0)
             terminal_widget_delegate_tmux_drag (terminal_widget, client,
                                                 sx, sy, ex, ey, rectangle, beginning, reverse);
           else if (event->y >= padding.top && event->y < bottom)
@@ -3310,7 +3381,8 @@ terminal_widget_button_press_event (GtkWidget *widget,
         {
           /* tmux always captures the outer mouse, even at a non-mouse-aware shell. */
           if ((event->state & modifiers) == 0
-              && terminal_widget_tmux_uses_native_context_menu (terminal_widget))
+              && (terminal_widget_tmux_uses_native_context_menu (terminal_widget)
+                  || terminal_widget_opsec_viewer_uses_native_context_menu (terminal_widget)))
             intercept = TRUE;
           else
             signal_id = g_signal_connect (G_OBJECT (widget), "commit",
@@ -4062,12 +4134,30 @@ terminal_widget_regex_tag_is_path (TerminalWidget *widget,
 
 
 static gboolean
+terminal_widget_action_scroll_page (TerminalWidget *widget, gboolean up)
+{
+  VteTerminal *terminal = VTE_TERMINAL (widget);
+  GtkAdjustment *adjustment;
+
+  /* VTE owns normal scrollback; a tmux attachment keeps its own history. */
+  if (terminal_widget_tmux_client_for_pty (vte_terminal_get_pty (terminal)) > 0)
+    {
+      vte_terminal_feed_child (terminal, up ? "\033[5;2~" : "\033[6;2~", -1);
+      return TRUE;
+    }
+
+  adjustment = gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (widget));
+  gtk_adjustment_set_value (adjustment, gtk_adjustment_get_value (adjustment)
+                            + (up ? -1 : 1) * gtk_adjustment_get_page_size (adjustment));
+  return TRUE;
+}
+
+
+
+static gboolean
 terminal_widget_action_scroll_page_up (TerminalWidget *widget)
 {
-  GtkAdjustment *adjustment = gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (widget));
-
-  gtk_adjustment_set_value (adjustment, gtk_adjustment_get_value (adjustment) - gtk_adjustment_get_page_size (adjustment));
-  return TRUE;
+  return terminal_widget_action_scroll_page (widget, TRUE);
 }
 
 
@@ -4075,10 +4165,7 @@ terminal_widget_action_scroll_page_up (TerminalWidget *widget)
 static gboolean
 terminal_widget_action_scroll_page_down (TerminalWidget *widget)
 {
-  GtkAdjustment *adjustment = gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (widget));
-
-  gtk_adjustment_set_value (adjustment, gtk_adjustment_get_value (adjustment) + gtk_adjustment_get_page_size (adjustment));
-  return TRUE;
+  return terminal_widget_action_scroll_page (widget, FALSE);
 }
 
 

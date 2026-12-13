@@ -431,16 +431,17 @@ opens the terminal menu instead, just as outside tmux.
 
 The terminal checks the active pane of its attached local tmux client, using the
 existing owner-checked explicit `-S` socket and 250 ms query limit. Unmodified
-left-button presses and right-click perform this query; scrolling, pointer
-movement and terminal output do not. If the
+left-button presses and right-click perform this query. If the
 pane cannot be verified, normal VTE handling remains in force and Shift+right-click
-is still available. Remote SSH/Mosh tmux sessions are not guessed from local state.
+is still available. The locally identifiable Pi-opsec viewer also uses the
+configured XFCE action on ordinary right-click, even though its tmux runs in the
+guest. Other SSH/Mosh sessions keep normal VTE handling.
 The entire locally handled press/motion/release stays local, so no orphan mouse
 release reaches the application. No tmux configuration or server restart is needed;
 open a window using the rebuilt terminal to activate the change.
 
 `test-terminal-context-menu` uses a real widget and private tmux/PTY fixtures to
-check shell, application, Shift and history-selection routing under Xvfb.
+check shell, application, Shift, history-selection and Pi-opsec routing under Xvfb.
 
 ### Copy Shortcuts And Application Selections
 

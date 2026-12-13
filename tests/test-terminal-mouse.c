@@ -447,6 +447,9 @@ static void
 selection_through_tmux (Fixture *fixture, gconstpointer data)
 {
   guint mode = GPOINTER_TO_UINT (data);
+  gboolean shared_group = mode == 18 || mode == 19;
+  if (shared_group)
+    mode = mode == 18 ? 4 : 13;
   gboolean legacy = mode >= 13;
   const gchar *test_binary = g_getenv (legacy ? "TEST_TMUX_LEGACY" : "TEST_TMUX");
   g_autofree gchar *binary = test_binary != NULL ? g_strdup (test_binary)
@@ -540,9 +543,14 @@ selection_through_tmux (Fixture *fixture, gconstpointer data)
       g_unsetenv ("TMUX");
       g_unsetenv ("TMUX_PANE");
       g_setenv ("TERM", "xterm-256color", TRUE);
-      execl (binary, "tmux", "-S", socket, "-f", config, "new-session", "-s", "selection-test",
-             "--", self, "--selection-pane", output_file, input_file,
-             mode == 2 || mode == 3 ? "mouse" : "plain", NULL);
+      const gchar *pane_mode = mode == 2 || mode == 3 ? "mouse" : "plain";
+      if (shared_group)
+        execl ("/bin/sh", "sh", "-c", "\"$@\"; exit $?", "tmux-wrapper",
+               binary, "-S", socket, "-f", config, "new-session", "-s", "selection-test",
+               "--", self, "--selection-pane", output_file, input_file, pane_mode, NULL);
+      else
+        execl (binary, "tmux", "-S", socket, "-f", config, "new-session", "-s", "selection-test",
+               "--", self, "--selection-pane", output_file, input_file, pane_mode, NULL);
       _exit (127);
     }
   gint64 deadline = g_get_monotonic_time () + 5 * G_USEC_PER_SEC;
@@ -560,6 +568,16 @@ selection_through_tmux (Fixture *fixture, gconstpointer data)
     }
   while (!ready && g_get_monotonic_time () < deadline);
   g_assert_true (ready);
+  if (shared_group)
+    {
+      const gchar *clients[] = { "list-clients", "-F", "#{client_pid}", NULL };
+      g_autofree gchar *output = selection_tmux_run (binary, socket, clients);
+      pid_t attached = g_ascii_strtoll (output, NULL, 10);
+      g_assert_cmpint (attached, >, 0);
+      g_assert_cmpint (attached, !=, client);
+      g_assert_cmpint (getpgid (attached), ==, client);
+      g_assert_cmpint (tcgetpgrp (vte_pty_get_fd (vte_terminal_get_pty (fixture->terminal))), ==, client);
+    }
   if (mode == 1 || mode == 3)
     {
       selection_tmux_command (binary, socket, "copy-mode");
@@ -675,12 +693,34 @@ selection_through_tmux (Fixture *fixture, gconstpointer data)
 
       g_autofree gchar *before = selection_tmux_run (binary, socket, offset);
       g_autofree gchar *fixed = NULL;
+#ifdef HAVE_PRIVATE_VTE_SMOOTH_SCROLLING
+      if (mode == 9)
+        {
+          const gchar *enable[] = { "set-option", "-g", "@xfce-wheel-integration", "1", NULL };
+          g_free (selection_tmux_run (binary, socket, enable));
+        }
+#endif
       for (guint i = 0; i < 2; i++)
         {
+#ifdef HAVE_PRIVATE_VTE_SMOOTH_SCROLLING
+          if (mode == 9)
+            g_object_set (fixture->preferences, "smooth-scroll-wheel", TRUE,
+                          "smooth-scroll-wheel-lines", i == 0 ? 6.0 : 2.5, NULL);
+#endif
           /* Scroll events need not carry the pointer button mask. The widget
            * already received the press and has not received its release. */
           mouse_event_at (fixture, GDK_SCROLL, direction, i == 0 ? modifiers : held, to_x, to_y);
           settle ();
+#ifdef HAVE_PRIVATE_VTE_SMOOTH_SCROLLING
+          if (mode == 9)
+            {
+              /* The same attached client must see the new step immediately. */
+              const gchar *rate[] = { "list-clients", "-F",
+                "#{E:##{TMUX_WHEEL_RATE_#{b:client_name}#}}", NULL };
+              g_autofree gchar *step = selection_tmux_run (binary, socket, rate);
+              g_assert_cmpstr (g_strstrip (step), ==, i == 0 ? "60" : "25");
+            }
+#endif
           g_autofree gchar *where = selection_tmux_run (binary, socket, offset);
           if (mode == 17)
             {
@@ -1098,6 +1138,8 @@ main (int argc, char **argv)
   g_test_add ("/mouse/tmux-box-drag-scroll-up-legacy", Fixture, GUINT_TO_POINTER (15), setup, selection_through_tmux, teardown);
   g_test_add ("/mouse/tmux-box-drag-scroll-down-legacy", Fixture, GUINT_TO_POINTER (16), setup, selection_through_tmux, teardown);
   g_test_add ("/mouse/tmux-drag-no-replay-with-copy-binding", Fixture, GUINT_TO_POINTER (17), setup, selection_through_tmux, teardown);
+  g_test_add ("/mouse/tmux-shared-group-selection", Fixture, GUINT_TO_POINTER (18), setup, selection_through_tmux, teardown);
+  g_test_add ("/mouse/tmux-shared-group-legacy-drag", Fixture, GUINT_TO_POINTER (19), setup, selection_through_tmux, teardown);
   g_test_add ("/mouse/native-edge-drag-autoscroll", Fixture, NULL, setup, native_edge_autoscroll, teardown);
   g_test_add ("/mouse/native-bottom-edge-drag-autoscroll", Fixture, GUINT_TO_POINTER (1), setup, native_edge_autoscroll, teardown);
   g_test_add ("/mouse/native-top-edge-without-history", Fixture, NULL, setup, native_edge_selection_without_history, teardown);

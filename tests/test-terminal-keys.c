@@ -157,6 +157,129 @@ tmux_command (gchar **argv)
 }
 
 static void
+connect_page_accelerators (Fixture *fixture)
+{
+  g_autoptr (GtkAccelGroup) group = gtk_accel_group_new ();
+
+  gtk_window_add_accel_group (GTK_WINDOW (fixture->window), group);
+  g_object_set (fixture->widget, "accel-group", group, NULL);
+}
+
+static void
+activate_page_key (Fixture *fixture, guint keyval)
+{
+  g_assert_true (gtk_accel_groups_activate (G_OBJECT (fixture->window), keyval, GDK_SHIFT_MASK));
+}
+
+static void
+direct_page_keys (Fixture *fixture, gconstpointer data G_GNUC_UNUSED)
+{
+  GtkAdjustment *adjustment = gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (fixture->widget));
+  gdouble bottom;
+
+  vte_terminal_set_scrollback_lines (fixture->terminal, 200);
+  for (guint i = 0; i < 100; ++i)
+    vte_terminal_feed (fixture->terminal, "\r\nscrollback", -1);
+  settle ();
+  bottom = gtk_adjustment_get_upper (adjustment) - gtk_adjustment_get_page_size (adjustment);
+  g_assert_cmpfloat (bottom, >=, gtk_adjustment_get_page_size (adjustment));
+  gtk_adjustment_set_value (adjustment, bottom);
+  connect_page_accelerators (fixture);
+  activate_page_key (fixture, GDK_KEY_Page_Up);
+  g_assert_cmpfloat (gtk_adjustment_get_value (adjustment), ==, bottom - gtk_adjustment_get_page_size (adjustment));
+  activate_page_key (fixture, GDK_KEY_Page_Down);
+  g_assert_cmpfloat (gtk_adjustment_get_value (adjustment), ==, bottom);
+}
+
+static gint64
+tmux_number (gchar **argv)
+{
+  g_autofree gchar *output = NULL;
+  gint status;
+
+  g_assert_true (g_spawn_sync (NULL, argv, NULL, 0, NULL, NULL, &output, NULL, &status, NULL));
+  g_assert_true (WIFEXITED (status));
+  g_assert_cmpint (WEXITSTATUS (status), ==, 0);
+  return g_ascii_strtoll (output, NULL, 10);
+}
+
+static void
+wait_for_tmux_number (gchar **argv, gint64 expected)
+{
+  gint64 deadline = g_get_monotonic_time () + 3 * G_USEC_PER_SEC;
+  gint64 actual;
+
+  do
+    {
+      settle ();
+      actual = tmux_number (argv);
+    }
+  while (actual != expected && g_get_monotonic_time () < deadline);
+  g_assert_cmpint (actual, ==, expected);
+}
+
+static void
+tmux_page_keys (Fixture *fixture, gconstpointer data)
+{
+  g_autofree gchar *tmux = g_find_program_in_path ("tmux");
+  g_autofree gchar *directory = NULL;
+  g_autofree gchar *socket = NULL;
+  g_autofree gchar *config = NULL;
+  gboolean wrapped = GPOINTER_TO_INT (data);
+  gint64 page;
+  pid_t child;
+
+  if (tmux == NULL)
+    {
+      g_test_skip ("tmux is not installed");
+      return;
+    }
+  directory = g_dir_make_tmp ("xfce-terminal-pages-XXXXXX", NULL);
+  socket = g_build_filename (directory, "socket", NULL);
+  config = g_build_filename (directory, "tmux.conf", NULL);
+  g_assert_true (g_file_set_contents (config,
+    "set -g status off\nset -g mode-keys emacs\n"
+    "bind -n S-PageUp { copy-mode -e; send -X page-up }\n"
+    "bind -T copy-mode S-PageUp { send -X page-up }\n"
+    "bind -T copy-mode S-PageDown { send -X page-down }\n", -1, NULL));
+
+  gchar *start[] = { tmux, "-S", socket, "-f", config, "new-session", "-d", "-x", "80", "-y", "12", "-s", "pages",
+                    "seq 200; exec sleep 60", NULL };
+  gchar *attach[] = { tmux, "-S", socket, "attach-session", "-t", "pages", NULL };
+  gchar *wrapper[] = { "/bin/sh", "-c", "\"$@\"; :", "pages-wrapper",
+                      tmux, "-S", socket, "attach-session", "-t", "pages", NULL };
+  gchar *client[] = { tmux, "-S", socket, "list-clients", "-F", "#{client_pid}", NULL };
+  gchar *position[] = { tmux, "-S", socket, "display-message", "-p", "-t", "pages",
+                       "#{?pane_in_mode,#{scroll_position},-1}", NULL };
+  gchar *size[] = { tmux, "-S", socket, "display-message", "-p", "-t", "pages", "#{pane_height}", NULL };
+  gchar *stop[] = { tmux, "-S", socket, "kill-server", NULL };
+
+  tmux_command (start);
+  child = spawn_foreground (fixture, wrapped ? wrapper : attach);
+  for (gint64 deadline = g_get_monotonic_time () + 3 * G_USEC_PER_SEC; tmux_number (client) == 0;)
+    {
+      g_assert_cmpint (g_get_monotonic_time (), <, deadline);
+      settle ();
+    }
+  pid_t client_pid = tmux_number (client);
+  g_assert_cmpint (tcgetpgrp (vte_pty_get_fd (vte_terminal_get_pty (fixture->terminal))), ==, child);
+  g_assert_cmpint (getpgid (client_pid), ==, child);
+  g_assert_true (wrapped ? client_pid != child : client_pid == child);
+
+  page = tmux_number (size) - 2;
+  g_assert_cmpint (page, >, 0);
+  connect_page_accelerators (fixture);
+  activate_page_key (fixture, GDK_KEY_Page_Up);
+  wait_for_tmux_number (position, page);
+  activate_page_key (fixture, GDK_KEY_Page_Down);
+  wait_for_tmux_number (position, -1);
+
+  tmux_command (stop);
+  stop_child (child);
+  remove_test_directory (directory);
+}
+
+static void
 tmux_keys (Fixture *fixture, gconstpointer data)
 {
   gchar *tmux = g_find_program_in_path ("tmux");
@@ -244,6 +367,9 @@ main (int argc, char **argv)
   g_test_add ("/keys/tmux-versioned-codex", Fixture, "codex-dev", setup, tmux_keys, teardown);
   g_test_add ("/keys/tmux-gemini", Fixture, "gemini", setup, tmux_keys, teardown);
   g_test_add ("/keys/tmux-agy", Fixture, "agy", setup, tmux_keys, teardown);
+  g_test_add ("/keys/page-direct", Fixture, NULL, setup, direct_page_keys, teardown);
+  g_test_add ("/keys/page-tmux", Fixture, NULL, setup, tmux_page_keys, teardown);
+  g_test_add ("/keys/page-tmux-wrapped", Fixture, GINT_TO_POINTER (TRUE), setup, tmux_page_keys, teardown);
   result = g_test_run ();
   g_free (self);
   return result;

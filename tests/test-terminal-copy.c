@@ -704,6 +704,7 @@ typedef enum
 {
   PASTE_DIRECT_IMAGE,
   PASTE_TMUX_IMAGE,
+  PASTE_TMUX_WRAPPED_IMAGE,
   PASTE_TMUX_TEXT,
   PASTE_TMUX_OTHER_IMAGE,
   PASTE_TMUX_INACTIVE_CODEX_IMAGE
@@ -748,10 +749,21 @@ paste_to_application (Fixture *fixture, gconstpointer data)
   /* Only the fake agent's argv name changes; it records raw PTY input. */
   g_assert_cmpint (symlink (self, agent), ==, 0);
   g_assert_true (g_file_set_contents (config,
-                                     "set -g status off\nset -s exit-unattached on\n"
-                                     "set -g destroy-unattached on\nset -s set-clipboard off\n",
+                                     "set -g status off\nset -s exit-unattached off\n"
+                                     "set -g destroy-unattached off\nset -s set-clipboard off\n",
                                      -1, &error));
   g_assert_no_error (error);
+  if (test_case == PASTE_TMUX_WRAPPED_IMAGE)
+    {
+      gchar *launch[] = { binary, "-S", socket, "-f", config, "new-session", "-d", "-s",
+                          "paste-test", "--", agent, "--record", recording, "history", NULL };
+      /* The attaching shell must not have a Codex executable in its argv. */
+      g_assert_true (g_spawn_sync (NULL, launch, NULL, G_SPAWN_STDOUT_TO_DEV_NULL,
+                                  NULL, NULL, NULL, NULL, &status, &error));
+      g_assert_no_error (error);
+      g_assert_true (g_spawn_check_wait_status (status, &error));
+      g_assert_no_error (error);
+    }
   client = fork ();
   g_assert_cmpint (client, >=, 0);
   if (client == 0)
@@ -764,6 +776,15 @@ paste_to_application (Fixture *fixture, gconstpointer data)
           _exit (126);
       if (through_tmux)
         {
+          if (test_case == PASTE_TMUX_WRAPPED_IMAGE)
+            {
+              /* A restored tab can keep the launch shell as the group leader. */
+              const gchar *wrapper[] = { "/bin/sh", "-c", "\"$@\"; result=$?; exit \"$result\"",
+                                         "restore-shell", binary, "-S", socket, "attach-session",
+                                         "-t", "=paste-test", NULL };
+              execv (wrapper[0], (char *const *) wrapper);
+              _exit (127);
+            }
           const gchar *argv[] = { binary, "-S", socket, "-f", config, "new-session", "-s", "paste-test",
                                   "--", program, "--record", recording, "history", NULL };
           execv (binary, (char *const *) argv);
@@ -787,6 +808,16 @@ paste_to_application (Fixture *fixture, gconstpointer data)
     }
   while (g_get_monotonic_time () < deadline);
   g_assert_true (g_file_test (recording, G_FILE_TEST_EXISTS));
+  if (test_case == PASTE_TMUX_WRAPPED_IMAGE)
+    {
+      const gchar *list[] = { "list-clients", "-F", "#{client_pid}", NULL };
+      g_autofree gchar *attached = tmux_command (binary, socket, list);
+      pid_t attached_pid = (pid_t) g_ascii_strtoll (attached, NULL, 10);
+      g_assert_cmpint (attached_pid, >, 0);
+      g_assert_cmpint (attached_pid, !=, client);
+      g_assert_cmpint (getpgid (attached_pid), ==, client);
+      g_assert_cmpint (tcgetpgrp (vte_pty_get_fd (vte_terminal_get_pty (fixture->terminal))), ==, client);
+    }
 
   if (test_case == PASTE_TMUX_INACTIVE_CODEX_IMAGE)
     {
@@ -1370,6 +1401,8 @@ main (int argc, char **argv)
   g_test_add ("/terminal/paste/direct-codex-image", Fixture, GINT_TO_POINTER (PASTE_DIRECT_IMAGE),
               setup_paste_window, paste_to_application, teardown);
   g_test_add ("/terminal/paste/tmux-codex-image", Fixture, GINT_TO_POINTER (PASTE_TMUX_IMAGE),
+              setup_paste_window, paste_to_application, teardown);
+  g_test_add ("/terminal/paste/tmux-wrapped-codex-image", Fixture, GINT_TO_POINTER (PASTE_TMUX_WRAPPED_IMAGE),
               setup_paste_window, paste_to_application, teardown);
   g_test_add ("/terminal/paste/tmux-codex-text", Fixture, GINT_TO_POINTER (PASTE_TMUX_TEXT),
               setup_paste_window, paste_to_application, teardown);
