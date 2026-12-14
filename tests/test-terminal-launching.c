@@ -157,8 +157,27 @@ smooth_scrolling_preferences (void)
 {
   TerminalPreferences *preferences = terminal_preferences_get ();
   gboolean original_output, original_wheel, actual_output, actual_wheel;
+  guint acceleration, deceleration, max_lag, duration, settle;
+  gdouble lines;
+
+  /* Check the fresh Xfconf profile before exercising the two overrides. */
   g_object_get (preferences, "smooth-scroll-output", &original_output,
-                "smooth-scroll-wheel", &original_wheel, NULL);
+                "smooth-scroll-output-acceleration", &acceleration,
+                "smooth-scroll-output-deceleration", &deceleration,
+                "smooth-scroll-output-max-lag", &max_lag,
+                "smooth-scroll-wheel", &original_wheel,
+                "smooth-scroll-wheel-lines", &lines,
+                "smooth-scroll-wheel-duration", &duration,
+                "smooth-scroll-trackpad-settle", &settle, NULL);
+  g_assert_true (original_output);
+  g_assert_cmpuint (acceleration, ==, 50);
+  g_assert_cmpuint (deceleration, ==, 70);
+  g_assert_cmpuint (max_lag, ==, 20);
+  g_assert_true (original_wheel);
+  g_assert_cmpfloat (lines, ==, 9.0);
+  g_assert_cmpuint (duration, ==, 155);
+  g_assert_cmpuint (settle, ==, 200);
+
   g_object_set (preferences, "smooth-scroll-output", FALSE, "smooth-scroll-wheel", TRUE, NULL);
 
   GtkWidget *dialog = terminal_preferences_dialog_new (TRUE, FALSE);

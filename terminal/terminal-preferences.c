@@ -1353,28 +1353,28 @@ terminal_preferences_class_init (TerminalPreferencesClass *klass)
 
 #ifdef HAVE_PRIVATE_VTE_SMOOTH_SCROLLING
   preferences_props[PROP_SMOOTH_SCROLL_OUTPUT] =
-    g_param_spec_boolean ("smooth-scroll-output", NULL, NULL, FALSE,
+    g_param_spec_boolean ("smooth-scroll-output", NULL, NULL, TRUE,
                           G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
   preferences_props[PROP_SMOOTH_SCROLL_OUTPUT_ACCELERATION] =
-    g_param_spec_uint ("smooth-scroll-output-acceleration", NULL, NULL, 20, 250, 70,
+    g_param_spec_uint ("smooth-scroll-output-acceleration", NULL, NULL, 20, 250, 50,
                        G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
   preferences_props[PROP_SMOOTH_SCROLL_OUTPUT_DECELERATION] =
     g_param_spec_uint ("smooth-scroll-output-deceleration", NULL, NULL, 20, 400, 70,
                        G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
   preferences_props[PROP_SMOOTH_SCROLL_OUTPUT_MAX_LAG] =
-    g_param_spec_uint ("smooth-scroll-output-max-lag", NULL, NULL, 1, 32, 8,
+    g_param_spec_uint ("smooth-scroll-output-max-lag", NULL, NULL, 1, 32, 20,
                        G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
   preferences_props[PROP_SMOOTH_SCROLL_WHEEL] =
-    g_param_spec_boolean ("smooth-scroll-wheel", NULL, NULL, FALSE,
+    g_param_spec_boolean ("smooth-scroll-wheel", NULL, NULL, TRUE,
                           G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
   preferences_props[PROP_SMOOTH_SCROLL_WHEEL_LINES] =
-    g_param_spec_double ("smooth-scroll-wheel-lines", NULL, NULL, 0.5, 12.0, 2.1,
+    g_param_spec_double ("smooth-scroll-wheel-lines", NULL, NULL, 0.5, 12.0, 9.0,
                          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
   preferences_props[PROP_SMOOTH_SCROLL_WHEEL_DURATION] =
-    g_param_spec_uint ("smooth-scroll-wheel-duration", NULL, NULL, 50, 600, 280,
+    g_param_spec_uint ("smooth-scroll-wheel-duration", NULL, NULL, 50, 600, 155,
                        G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
   preferences_props[PROP_SMOOTH_SCROLL_TRACKPAD_SETTLE] =
-    g_param_spec_uint ("smooth-scroll-trackpad-settle", NULL, NULL, 20, 300, 80,
+    g_param_spec_uint ("smooth-scroll-trackpad-settle", NULL, NULL, 20, 300, 200,
                        G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 #endif
 

@@ -16,13 +16,16 @@ the fork.
 
 ## Smoother Scrolling and Resizing
 
-- **Animate live output independently of manual scrolling.** I wanted
-  streaming responses and command output to move smoothly without making the
-  wheel feel sluggish. Under **Preferences > General > Smooth scrolling**,
-  **Animate terminal output** lets you tune acceleration, deceleration, and
-  maximum lag. **Animate mouse wheel and touchpad** separately controls rows
-  per notch, wheel duration, and touchpad settling when kinetic scrolling is
-  off. Both animations are off by default.
+- **Scroll live output and scrollback independently.** This fork uses
+  a private VTE build so you can follow a
+  command as new output pushes it up the screen. Both animations are on by
+  default under **Preferences → General → Smooth scrolling**. Saved settings
+  take precedence.
+  - **Animate terminal output** uses 50 ms acceleration, 70 ms deceleration
+    and a maximum lag of 20 rows during continuous output.
+  - **Animate mouse wheel and touchpad** moves 9 rows per wheel notch over
+    155 ms. With kinetic scrolling off, the touchpad takes 200 ms to settle
+    on a row after a gesture.
 - **Keep tmux's mouse reporting without giving up the desktop wheel setting.**
   Compatible local tmux sessions with `@xfce-wheel-integration` use the same
   rows-per-notch preference. The terminal sends that setting when the
