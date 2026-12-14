@@ -53,7 +53,7 @@ def run_session(binary):
     specification = importlib.util.spec_from_file_location("worker", SOURCE / "terminal/update/terminal-update-helper.py")
     worker = importlib.util.module_from_spec(specification)
     specification.loader.exec_module(worker)
-    from core import placement_matches
+    from core import mapped_vte, placement_matches
     root = Path(os.environ["XFCE_UPDATE_TEST_ROOT"])
     log = open(root / "kwin.log", "wb")
     compositor = subprocess.Popen(["kwin_wayland", "--virtual", "--width", "1280", "--height", "800",
@@ -116,24 +116,51 @@ def run_session(binary):
                             "/bin/sleep 180"], check=True, timeout=5)
             pane = subprocess.check_output(["tmux", "-S", socket_path, "display-message", "-p", "-t", "fixture",
                                              "#{pane_pid}"], timeout=3).decode().strip()
-            # A private copy with a changed ELF note represents the old running build.
-            old = root / "old/xfce4-terminal"
-            old.parent.mkdir()
-            shutil.copyfile(os.environ.get("XFCE_LIFECYCLE_TEST_LEGACY_BINARY", str(binary)), old)
-            note = subprocess.check_output(["readelf", "-n", str(old)], timeout=3).decode()
-            build_id = bytes.fromhex(re.search(r"Build ID: ([0-9a-f]+)", note).group(1))
-            contents = bytearray(old.read_bytes())
-            contents[contents.index(build_id)] ^= 1
-            if external_mode and "XFCE_LIFECYCLE_TEST_LEGACY_BINARY" not in os.environ:
-                contents = contents.replace(b"GetUpdateStatus", b"OldUpdateStatus")
-            if os.environ.get("XFCE_LIFECYCLE_TEST_NO_HOLD_API") == "1":
-                contents = contents.replace(b"HoldForUpdate", b"LostForUpdate")
-            if os.environ.get("XFCE_LIFECYCLE_TEST_NO_TAB_API") == "1":
-                contents = contents.replace(b"ListTerminals", b"LostTerminals")
-            old.write_bytes(contents)
-            old.chmod(0o700)
             environment = os.environ.copy()
-            environment["XFCE4_TERMINAL_LAUNCH_PATH"] = str(binary)
+            private_vte = None
+            vte_only = os.environ.get("XFCE_LIFECYCLE_TEST_VTE_ONLY") == "1"
+            original_binary = binary if vte_only else Path(os.environ.get("XFCE_LIFECYCLE_TEST_LEGACY_BINARY", binary))
+            dynamic = subprocess.check_output(["readelf", "-d", original_binary], text=True, timeout=3)
+            runpath = re.search(r"\$ORIGIN/(\.\./(?:subprojects/[\w.-]+/src|lib/xfce4-terminal))(?=[:\]])", dynamic)
+            if vte_only:
+                # Keep the executable and its inode constant. Change only the loaded library.
+                assert runpath, "Expected a private VTE runpath"
+                old = root / "terminal/xfce4-terminal"
+                old.parent.mkdir()
+                shutil.copyfile(binary, old)
+                old.chmod(0o700)
+                environment["XFCE4_TERMINAL_LAUNCH_PATH"] = str(old)
+            else:
+                # A private copy with a changed ELF note represents the old running build.
+                old = root / "old/xfce4-terminal"
+                old.parent.mkdir()
+                shutil.copyfile(original_binary, old)
+                note = subprocess.check_output(["readelf", "-n", str(old)], timeout=3).decode()
+                build_id = bytes.fromhex(re.search(r"Build ID: ([0-9a-f]+)", note).group(1))
+                contents = bytearray(old.read_bytes())
+                contents[contents.index(build_id)] ^= 1
+                if external_mode and "XFCE_LIFECYCLE_TEST_LEGACY_BINARY" not in os.environ:
+                    contents = contents.replace(b"GetUpdateStatus", b"OldUpdateStatus")
+                if os.environ.get("XFCE_LIFECYCLE_TEST_NO_HOLD_API") == "1":
+                    contents = contents.replace(b"HoldForUpdate", b"LostForUpdate")
+                if os.environ.get("XFCE_LIFECYCLE_TEST_NO_TAB_API") == "1":
+                    contents = contents.replace(b"ListTerminals", b"LostTerminals")
+                old.write_bytes(contents)
+                old.chmod(0o700)
+                environment["XFCE4_TERMINAL_LAUNCH_PATH"] = str(binary)
+            if runpath:
+                # Reproduce the build-tree link without ever publishing over the real library.
+                relative = Path(runpath[1]) / "libvte-2.91.so.0"
+                link = old.parent / relative
+                link.parent.mkdir(parents=True, exist_ok=True)
+                renderer = original_binary.resolve().parent / relative
+                if vte_only:
+                    private_vte = root / "standalone" / link.name
+                    private_vte.parent.mkdir()
+                    shutil.copyfile(renderer, private_vte)
+                    renderer = private_vte
+                link.symlink_to(renderer)
+                environment.pop("LD_LIBRARY_PATH", None)
             environment["XFCE4_TERMINAL_LAUNCH_KIND"] = "executable"
             fish_mode = os.environ.get("XFCE_UPDATE_TEST_MODE") == "fish"
             shell_mode = fish_mode or os.environ.get("XFCE_UPDATE_TEST_MODE") == "shell"
@@ -234,6 +261,14 @@ def run_session(binary):
                 publish_new_build(codex_binary)
             for name in ("tmux", "fish"):
                 publish_new_build(root / "bin" / name)
+            if private_vte is not None:
+                assert not json.loads(backend.call(owner, worker.TERMINAL_PATH, worker.TERMINAL_INTERFACE,
+                    "GetUpdateStatus", "(s)", [window_uuid])[0])["updatable"]
+                assert os.path.samefile(old, f"/proc/{original.pid}/exe")
+                publish_new_build(private_vte)
+                selected = private_vte.stat()
+                vte_identity = dict(stamp=[selected.st_dev, selected.st_ino])
+                assert not mapped_vte(original.pid, vte_identity)
             def available():
                 status = json.loads(backend.call(owner, worker.TERMINAL_PATH, worker.TERMINAL_INTERFACE,
                     "GetUpdateStatus", "(s)", [window_uuid])[0])
@@ -241,6 +276,11 @@ def run_session(binary):
                     raise RuntimeError("Old terminal has not detected its replacement yet")
                 return status
             if not external_mode: wait_for(available)
+            if private_vte is not None:
+                def marked_title():
+                    title = original_records()[0]["window_title"]
+                    assert "T\u0336e\u0336r\u0336m\u0336i\u0336n\u0336a\u0336l\u0336" in title, title
+                wait_for(marked_title)
             already_confirmed = external_mode or os.environ.get("XFCE_LIFECYCLE_TEST_CONFIRMED") == "1"
             if already_confirmed and not external_mode:
                 for method, signature, values in (
@@ -327,6 +367,9 @@ def run_session(binary):
             if last["phase"] != "complete":
                 raise AssertionError(json.dumps(last))
             replacement = last["replacement_pid"]
+            if private_vte is not None:
+                assert os.path.samefile(old, f"/proc/{replacement}/exe")
+                assert mapped_vte(replacement, vte_identity)
             if os.environ.get("XFCE_LIFECYCLE_TEST_RESTART") == "1":
                 assert daemon_stopped, "The coordinator did not expose its running phase before completion"
                 daemon = subprocess.Popen([daemon_binary], stdout=daemon_log, stderr=daemon_log)
@@ -354,6 +397,10 @@ def run_session(binary):
                 assert len(subprocess.check_output(["tmux", "-N", "-S", socket_path, "list-clients", "-F", "#{client_pid}"], timeout=3).splitlines()) == 1
             replacement_records = backend.records(backend.terminal_owner(replacement))
             assert len(replacement_records) == (2 if multiple_tabs else 1)
+            if private_vte is not None:
+                refreshed = json.loads(backend.call(backend.terminal_owner(replacement), worker.TERMINAL_PATH,
+                    worker.TERMINAL_INTERFACE, "GetUpdateStatus", "(s)", [replacement_records[0]["window_uuid"]])[0])
+                assert not refreshed["updatable"] and not refreshed["private_vte_outdated"], refreshed
             if fish_mode or not (shell_mode or title_mode or codex_mode):
                 name = "fish" if fish_mode else "tmux"
                 expected_image = os.stat(root / "bin" / name)
@@ -492,9 +539,6 @@ def main():
             LIBGL_ALWAYS_SOFTWARE="1", KWIN_COMPOSE="Q", XDG_CURRENT_DESKTOP="KDE", NO_AT_BRIDGE="1",
             GIO_USE_VFS="local", GVFS_DISABLE_FUSE="1",
             __EGL_VENDOR_LIBRARY_FILENAMES="/usr/share/glvnd/egl_vendor.d/50_mesa.json")
-        private_vte = binary.parent.parent / "subprojects/vte-0.84.1/src"
-        if private_vte.is_dir():
-            environment["LD_LIBRARY_PATH"] = str(private_vte) + ":" + environment.get("LD_LIBRARY_PATH", "")
         if any(mode in sys.argv for mode in ("--shell", "--fish", "--titles", "--codex")):
             module = sys.argv[sys.argv.index("--confirm-module") + 1]
             environment.update(XFCE_UPDATE_TEST_MODE="codex" if "--codex" in sys.argv else "titles" if "--titles" in sys.argv else "fish" if "--fish" in sys.argv else "shell", GTK3_MODULES=str(Path(module).resolve()),
@@ -511,6 +555,8 @@ def main():
             environment["XFCE_LIFECYCLE_TEST_NO_TAB_API"] = "1"
         if "--without-hold-api" in sys.argv:
             environment["XFCE_LIFECYCLE_TEST_NO_HOLD_API"] = "1"
+        if "--private-vte" in sys.argv:
+            environment["XFCE_LIFECYCLE_TEST_VTE_ONLY"] = "1"
         if "--codex-in-fish" in sys.argv:
             environment["XFCE_LIFECYCLE_TEST_CODEX_IN_FISH"] = "1"
         if "--late-application-exit" in sys.argv:

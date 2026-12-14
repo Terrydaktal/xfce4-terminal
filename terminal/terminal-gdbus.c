@@ -525,7 +525,7 @@ terminal_gdbus_update (TerminalApp *app, GDBusConnection *connection, const gcha
                                               "A program replacement is already using this window");
       else if (!terminal_build_monitor_has_update (monitor) && !terminal_update_is_pending (GTK_WINDOW (window)))
         g_dbus_method_invocation_return_error (invocation, G_IO_ERROR, G_IO_ERROR_FAILED,
-                                              "No newer terminal executable is available");
+                                              "No newer terminal build is available");
       else if (g_strcmp0 (G_OBJECT_TYPE_NAME (window), "TerminalWindowDropdown") == 0)
         g_dbus_method_invocation_return_error (invocation, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
                                               "Drop-down terminals cannot be updated in place");
@@ -544,6 +544,7 @@ terminal_gdbus_update (TerminalApp *app, GDBusConnection *connection, const gcha
       JsonObject *object = json_object_new ();
       json_object_set_boolean_member (object, "updatable", terminal_build_monitor_has_update (monitor)
           && g_strcmp0 (G_OBJECT_TYPE_NAME (window), "TerminalWindowDropdown") != 0);
+      json_object_set_boolean_member (object, "private_vte_outdated", terminal_build_monitor_vte_is_stale (monitor));
       json_object_set_boolean_member (object, "pending", terminal_update_is_pending (GTK_WINDOW (window))
           || terminal_gdbus_window_restarting (window));
       json_object_set_int_member (object, "lifecycle_protocol", 1);

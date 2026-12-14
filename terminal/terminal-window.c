@@ -2390,7 +2390,8 @@ terminal_window_notify_title (TerminalScreen *screen,
                                                terminal_screen_get_child_pid (screen));
       application_title = terminal_application_monitor_format_title (window->priv->application_monitor, title);
       caption = terminal_build_title_format (application_title, _("Terminal"),
-                                             terminal_freshness_client_is_stale (window->priv->terminal_freshness));
+                                             terminal_freshness_client_is_stale (window->priv->terminal_freshness)
+                                             || terminal_build_monitor_vte_is_stale (window->priv->build_monitor));
       gtk_window_set_title (GTK_WINDOW (window), caption);
       g_free (caption);
       g_free (application_title);

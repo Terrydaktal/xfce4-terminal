@@ -1,6 +1,5 @@
 [wrap-file]
-directory = vte-0.84.1
-source_url = https://download.gnome.org/sources/vte/0.84/vte-0.84.1.tar.xz
-source_filename = vte-0.84.1.tar.xz
-source_hash = aca1caa8478aebcdbb1d67897fb3511eb7601debae6810e16a15b6fa25f31ac8
-diff_files = vte/0001-preserve-active-selection.patch,vte/0002-private-terminal-integration.patch,vte/0003-scrollback-export.patch,vte/0004-tmux-selection-bounds.patch,vte/0005-smooth-scrolling-preview.patch,vte/0006-smooth-scrolling-preferences.patch,vte/0007-animate-reported-wheel-scrolls.patch,vte/0008-stabilize-streaming-output.patch,vte/0009-keep-split-redraws-together.patch,vte/0010-keep-streaming-transcripts-together.patch,vte/0011-smooth-wheel-bursts-and-reversals.patch,vte/0012-scroll-replaced-command-previews.patch,vte/0013-carry-wheel-motion-between-bursts.patch,vte/0014-scroll-expanded-command-previews.patch
+directory = silkvte-b763ce3713371a98b2d7f3aedcdf1efa85a246b4
+source_url = https://codeload.github.com/Terrydaktal/silkvte/tar.gz/b763ce3713371a98b2d7f3aedcdf1efa85a246b4
+source_filename = silkvte-b763ce3713371a98b2d7f3aedcdf1efa85a246b4.tar.gz
+source_hash = ee52bc8dd74c2d6a9c8aab2bd68057bf9ecddcc8af75aadbe7a9a7fecc9e60a3

@@ -16,8 +16,8 @@ the fork.
 
 ## Smoother Scrolling and Resizing
 
-- **Scroll live output and scrollback independently.** This fork uses
-  a private VTE build so you can follow a
+- **Scroll live output and scrollback independently.** This fork bundles
+  [SilkVTE](https://github.com/Terrydaktal/silkvte) so you can follow a
   command as new output pushes it up the screen. Both animations are on by
   default under **Preferences → General → Smooth scrolling**. Saved settings
   take precedence.
@@ -163,6 +163,12 @@ component.
   Application Launcher owns the background checks so the terminal can use
   the result without running version commands while drawing or typing.
   A missing or ambiguous result is not labelled outdated.
+- **Pick up a renderer-only rebuild.** The terminal also compares the private
+  VTE image it actually loaded with the private library a new launch expects
+  to use. A changed private VTE build marks the terminal outdated and enables
+  **Update Terminal** even when the executable is unchanged. The replacement
+  must load that library before the old window closes. System libraries do
+  not affect the marker or the update action.
 - **Update Terminal** replaces the window with the installed build. On KWin
   it restores verified placement and tabs, reattaches compatible tmux clients
   to the existing server and sessions, and restarts or resumes supported
@@ -179,7 +185,9 @@ component.
 - **Show Info** opens just Application Launcher's information window for this
   terminal. I can inspect the process tree, launch path, and running build
   without opening the main launcher or guessing which of several windows with
-  the same title I am looking at.
+  the same title I am looking at. Expanding **Check system libraries** inspects
+  the selected terminal's loaded system libraries for files replaced on disk.
+  This is separate restart advice, not a terminal build update.
 
 Update actions use the installed build: they do not fetch commits or compile
 code. A click starts the verified operation without a second confirmation
@@ -215,9 +223,12 @@ local recovery records when an operation fails.
 
 ## Building and Identifying This Fork
 
-The default build uses a checksummed [VTE archive](subprojects/vte.wrap)
-with the private streaming selection, smooth scrolling and HTML export
-patches in `subprojects/packagefiles/vte/`. To try it without installing it:
+In a Git checkout, Meson follows an existing GTK3 SilkVTE build in
+`../vte/build` or `../silkvte/build` (in that order). Source archives and
+checkouts without a local build use a checksummed
+[private SilkVTE source archive](subprojects/vte.wrap).
+
+To try the build locally, run
 
 ```sh
 meson setup build -Dpatched-vte=true
@@ -225,20 +236,30 @@ meson compile -C build
 ./build/terminal/xfce4-terminal --disable-server
 ```
 
-To work on the renderer, put a checkout of the matching VTE fork next to this
-repository, then link it into the directory named by the wrap before Meson
-setup. Replace `RENDERER_CHECKOUT` with the actual directory name:
+### Follow a local SilkVTE build
+
+Build SilkVTE's GTK3 library first, then configure the terminal. To select
+a particular **build directory** explicitly instead of using discovery,
+run these commands for an existing terminal build:
 
 ```sh
-vte_directory=$(sed -n 's/^directory = //p' subprojects/vte.wrap)
-ln -s "../../RENDERER_CHECKOUT" "subprojects/$vte_directory"
+meson setup --reconfigure build
+meson setup --reconfigure build -Dsilkvte-build="$HOME/repos/vte/build"
+meson compile -C build
 ```
 
-Preserve any existing local edits before moving an extracted directory aside,
-and use a fresh build directory when switching sources. The link is local and
-ignored by Git. `-Dpatched-vte=false` uses system VTE and omits the private
-renderer features. No VTE override is exported to shells launched by the
-terminal.
+For a fresh build, pass the same `-Dsilkvte-build` option to `meson setup build`.
+Meson remembers this choice in the build directory. The build-tree terminal
+follows the standalone `src/libvte-2.91.so.0` symlink, including uncommitted
+builds. After rebuilding SilkVTE, start a new terminal process or use
+**Update Terminal** in an existing window. No terminal rebuild is needed
+for compatible renderer changes. Keep the standalone build available.
+
+Packaged installs take a private snapshot rather than depending on a developer's
+home directory. Clear the option with `-Dsilkvte-build=` to return to the
+pinned archive. `-Dpatched-vte=false` with no local build uses system VTE
+and omits the private renderer features. No VTE override is exported to
+shells launched by the terminal.
 
 Versions distinguish upstream ports, full-history rewrites, fork commits, and
 rebuilds of the same revision so the label tells me what actually changed.

@@ -4,9 +4,9 @@
 /compile_commands.json
 /artifacts/
 /subprojects/packagecache/
-/subprojects/vte-*/
-# The local VTE checkout can also be linked into the wrap directory.
-/subprojects/vte-0.84.1
+# Match both extracted VTE sources and local checkout symlinks.
+/subprojects/vte-*
+/subprojects/silkvte-*
 /subprojects/.wraplock
 /subprojects/fast_float.wrap
 /subprojects/simdutf.wrap

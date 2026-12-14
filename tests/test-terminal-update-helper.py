@@ -103,6 +103,32 @@ def window():
 
 
 class LayoutTests(unittest.TestCase):
+    def test_vte_symlink_retargeted_after_preview_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            original, updated, link = (Path(directory) / name for name in ("old", "new", "libvte-2.91.so.0"))
+            original.write_bytes(b"original")
+            updated.write_bytes(b"updated")
+            link.symlink_to(original)
+            metadata = link.stat()
+            expected = dict(path=str(link), stamp=[metadata.st_dev, metadata.st_ino, metadata.st_size,
+                                                   metadata.st_mtime_ns, metadata.st_ctime_ns])
+            core.verify_vte_file(expected)
+            replacement = link.with_suffix(".staged")
+            replacement.symlink_to(updated)
+            replacement.replace(link)
+            with self.assertRaisesRegex(processes.UpdateError, "changed after preview"):
+                core.verify_vte_file(expected)
+
+    def test_replacement_must_load_the_selected_private_library(self):
+        request = {"private_vte": {"stamp": [1, 2]}}
+        job = core.Replacement(request, None, __file__)
+        job.snapshot = {"pinned": [3, 4]}
+        job.replacement = Mock(pid=123)
+        with patch.object(core, "verify_binary"), patch.object(core, "verify_vte_file"), \
+                patch.object(core, "mapped_vte", return_value=False):
+            with self.assertRaisesRegex(processes.UpdateError, "did not load the selected private VTE"):
+                job.verify_replacement_build()
+
     def test_offscreen_edges_and_oversized_rectangles_remain_exact(self):
         for x, y, width, height in [(-5, 80, 400, 300), (100, -5, 400, 300),
                                      (5000, 2000, 719, 614), (-30, -40, 6000, 2400)]:

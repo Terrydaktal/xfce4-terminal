@@ -22,6 +22,31 @@ def verify_binary(pid, expected):
         raise UpdateError("The replacement is not running the pinned terminal executable")
 
 
+def verify_vte_file(vte):
+    path, stamp = vte["path"], vte["stamp"]
+    metadata = os.stat(path)
+    if (not stat.S_ISREG(metadata.st_mode) or stamp != [metadata.st_dev, metadata.st_ino,
+            metadata.st_size, metadata.st_mtime_ns, metadata.st_ctime_ns]):
+        raise UpdateError("The private VTE library changed after preview")
+
+
+def mapped_vte(pid, vte):
+    device, inode = vte["stamp"][:2]
+    with open(f"/proc/{pid}/maps", "rb") as stream:
+        data = stream.read(2 * 1024 * 1024 + 1)
+    if len(data) > 2 * 1024 * 1024:
+        raise UpdateError("The terminal's library mappings exceed the inspection limit")
+    expected = (os.major(device), os.minor(device), inode)
+    for line in data.splitlines():
+        fields = line.split(None, 5)
+        if len(fields) != 6 or b"x" not in fields[1] or not fields[5].startswith(b"/"):
+            continue
+        major, minor = fields[3].split(b":")
+        if (int(major, 16), int(minor, 16), int(fields[4])) == expected:
+            return True
+    return False
+
+
 def resolve_launch(path, kind):
     target = Path(path).resolve(strict=True)
     if kind == "repo-wrapper" and target.name == "run-patched-xfce4-terminal.sh":
@@ -190,7 +215,11 @@ class Replacement:
         metadata = os.fstat(self.descriptor)
         if not stat.S_ISREG(metadata.st_mode) or os.pread(self.descriptor, 4, 0) != b"\x7fELF":
             raise UpdateError("The replacement is not a native terminal executable")
-        if os.path.samestat(metadata, os.stat(f"/proc/{owner['pid']}/exe")):
+        vte = request.get("private_vte")
+        if vte is not None:
+            verify_vte_file(vte)
+        if (os.path.samestat(metadata, os.stat(f"/proc/{owner['pid']}/exe"))
+                and (vte is None or not vte["changed"] or mapped_vte(owner["pid"], vte))):
             raise UpdateError("This terminal already runs the current build")
         saved = self.backend.kwin("capture", pid=owner["pid"], title=request["window_title"])
         exact_output(saved.get("output"), saved.get("output"))
@@ -200,6 +229,8 @@ class Replacement:
         capabilities = dict(hold='name="HoldForUpdate"' in xml or "name='HoldForUpdate'" in xml)
         self.snapshot = dict(owner=owner, records=records, window=saved, binary=binary, capabilities=capabilities,
                              pinned=[metadata.st_dev, metadata.st_ino, metadata.st_size, metadata.st_mtime_ns])
+        if vte is not None:
+            self.snapshot["private_vte"] = vte
         return self.snapshot
 
     def preflight(self, stopped=False):
@@ -214,6 +245,8 @@ class Replacement:
         if ([metadata.st_dev, metadata.st_ino, metadata.st_size, metadata.st_mtime_ns] != saved["pinned"]
                 or resolve_launch(self.request["launch_path"], self.request["launch_kind"]) != saved["binary"]):
             raise UpdateError("The terminal build or launch target changed after preview")
+        if (vte := self.request.get("private_vte")) is not None:
+            verify_vte_file(vte)
         actual = self.backend.kwin("capture", pid=saved["owner"]["pid"], id=saved["window"]["id"])
         placement_matches(saved["window"], actual, saved["window"]["minimized"])
         return {}
@@ -264,7 +297,7 @@ class Replacement:
                 raise UpdateError("Replacement exited: " + (Path(self.directory.name) / "replacement.log").read_text(errors="replace")[-8192:])
             try:
                 self.owner = self.backend.terminal_owner(self.replacement.pid)
-                verify_binary(self.replacement.pid, tuple(self.snapshot["pinned"][:2]))
+                self.verify_replacement_build()
                 records = self.backend.records(self.owner)
                 if len(records) != len(tabs) or any(row["active"] != tab["active"] or os.path.realpath(row["working_directory"]) != tab["cwd"]
                                                  for row, tab in zip(records, tabs, strict=True)):
@@ -280,16 +313,24 @@ class Replacement:
                 time.sleep(0.05)
         raise UpdateError("Replacement not ready; original retained: " + last)
 
+    def verify_replacement_build(self):
+        verify_binary(self.replacement.pid, tuple(self.snapshot["pinned"][:2]))
+        if (vte := self.request.get("private_vte")) is not None:
+            verify_vte_file(vte)
+            if not mapped_vte(self.replacement.pid, vte):
+                raise UpdateError("The replacement did not load the selected private VTE library")
+
     def records(self):
         if self.replacement is None or self.replacement.poll() is not None:
             raise UpdateError("The replacement terminal is unavailable")
-        verify_binary(self.replacement.pid, tuple(self.snapshot["pinned"][:2]))
+        self.verify_replacement_build()
         return dict(owner=self.owner, records=self.backend.records(self.owner), pid=self.replacement.pid,
                     replacement_window_id=self.window["id"])
 
     def release(self):
         if self.released:
             raise UpdateError("Prepared applications have already been released")
+        self.verify_replacement_build()
         self.gates.release()
         self.released = True
         return {}

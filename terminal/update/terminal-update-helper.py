@@ -369,6 +369,14 @@ def serve(request):
         if ("executable" not in request or "launch_path" not in request
                 or request.get("launch_kind") not in ("executable", "repo-wrapper")):
             raise UpdateError("Invalid terminal launch metadata")
+        if (vte := request.get("private_vte")) is not None:
+            if (not isinstance(vte, dict) or not isinstance(vte.get("path"), str)
+                    or not os.path.isabs(vte["path"]) or len(vte["path"]) > 4096
+                    or os.path.basename(vte["path"]) != "libvte-2.91.so.0"
+                    or not isinstance(vte.get("stamp"), list) or len(vte["stamp"]) != 5
+                    or any(type(value) is not int for value in vte["stamp"])
+                    or type(vte.get("changed")) is not bool):
+                raise UpdateError("Invalid private VTE launch metadata")
     else:
         uuid.UUID(request["tab_uuid"])
         if (not isinstance(process, dict) or process.get("application") not in PROGRAMS

@@ -1,7 +1,14 @@
+#ifdef __linux__
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include <link.h>
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <glib/gstdio.h>
 #include <string.h>
+#include <stdlib.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -40,20 +47,12 @@ read_at (gint fd,
 }
 
 static gchar *
-read_notes (gint fd,
-            guint64 offset,
-            guint64 size,
-            gboolean little_endian)
+note_id (const guint8 *bytes,
+         guint64 size,
+         gboolean little_endian)
 {
-  guint8 *bytes;
   gchar *id = NULL;
 
-  /* Ordinary build-ID notes are tiny. Bound malformed/untrusted local files. */
-  if (size < 12 || size > 65536)
-    return NULL;
-  bytes = g_malloc (size);
-  if (!read_at (fd, bytes, size, offset))
-    goto out;
   for (guint64 pos = 0; pos + 12 <= size;)
     {
       guint64 namesz = read_integer (bytes + pos, 4, little_endian);
@@ -75,21 +74,126 @@ read_notes (gint fd,
         }
       pos += name_space + desc_space;
     }
-out:
-  g_free (bytes);
   return id;
 }
 
+static gchar *
+read_notes (gint fd, guint64 offset, guint64 size, gboolean little_endian)
+{
+  if (size < 12 || size > 65536)
+    return NULL;
+  g_autofree guint8 *bytes = g_malloc (size);
+  return read_at (fd, bytes, size, offset) ? note_id (bytes, size, little_endian) : NULL;
+}
+
+#define VTE_SONAME "libvte-2.91.so.0"
+
+typedef struct { guint64 address, offset, size; } LoadSegment;
+
+static gboolean
+private_library_dir (const gchar *directory)
+{
+  g_autofree gchar *name = g_path_get_basename (directory);
+  if (g_str_equal (name, "xfce4-terminal"))
+    return TRUE;
+  if (!g_str_equal (name, "src"))
+    return FALSE;
+  g_autofree gchar *parent = g_path_get_dirname (directory);
+  g_autofree gchar *project = g_path_get_basename (parent);
+  g_autofree gchar *grandparent = g_path_get_dirname (parent);
+  g_autofree gchar *container = g_path_get_basename (grandparent);
+  return g_str_equal (container, "subprojects")
+    && (g_str_has_prefix (project, "vte-") || g_str_has_prefix (project, "silkvte-"));
+}
+
+static gchar *
+private_vte_path (gint fd, const gchar *path, LoadSegment dynamic, const LoadSegment *loads,
+                  guint count, guint width, gboolean little_endian)
+{
+  guint64 address = 0, size = 0, rpath = G_MAXUINT64, runpath = G_MAXUINT64;
+  g_autoptr (GArray) needed = g_array_new (FALSE, FALSE, sizeof (guint64));
+  if (dynamic.size == 0 || dynamic.size > 65536)
+    return NULL;
+  g_autofree guint8 *entries = g_malloc (dynamic.size);
+  if (!read_at (fd, entries, dynamic.size, dynamic.offset))
+    return NULL;
+  for (guint64 pos = 0; pos + 2 * width <= dynamic.size; pos += 2 * width)
+    {
+      guint64 tag = read_integer (entries + pos, width, little_endian);
+      guint64 value = read_integer (entries + pos + width, width, little_endian);
+      if (tag == 0)
+        break;
+      switch (tag)
+        {
+        case 1: g_array_append_val (needed, value); break;
+        case 5: address = value; break;
+        case 10: size = value; break;
+        case 15: rpath = value; break;
+        case 29: runpath = value; break;
+        default: break;
+        }
+    }
+  guint64 index = runpath != G_MAXUINT64 ? runpath : rpath;
+  if (size == 0 || size > 1024 * 1024 || index >= size)
+    return NULL;
+  g_autofree gchar *strings = g_malloc (size + 1);
+  gboolean found = FALSE;
+  for (guint i = 0; i < count; i++)
+    {
+      LoadSegment entry = loads[i];
+      if (address >= entry.address && address - entry.address <= entry.size
+          && size <= entry.size - (address - entry.address))
+        {
+          found = read_at (fd, (guint8 *) strings, size, entry.offset + (address - entry.address));
+          break;
+        }
+    }
+  if (!found || strings[size - 1] != '\0')
+    return NULL;
+  found = FALSE;
+  for (guint i = 0; i < needed->len; i++)
+    {
+      guint64 offset = g_array_index (needed, guint64, i);
+      if (offset < size && g_str_equal (strings + offset, VTE_SONAME))
+        found = TRUE;
+    }
+  if (!found)
+    return NULL;
+  g_autofree gchar *resolved = realpath (path, NULL);
+  if (resolved == NULL)
+    return NULL;
+  g_autofree gchar *origin = g_path_get_dirname (resolved);
+  g_auto (GStrv) directories = g_strsplit (strings + index, ":", -1);
+  for (guint i = 0; directories[i] != NULL; i++)
+    {
+      const gchar *relative = NULL;
+      if (g_str_has_prefix (directories[i], "$ORIGIN/"))
+        relative = directories[i] + strlen ("$ORIGIN/");
+      else if (g_str_has_prefix (directories[i], "${ORIGIN}/"))
+        relative = directories[i] + strlen ("${ORIGIN}/");
+      if (relative == NULL || strchr (relative, '$') != NULL || g_path_is_absolute (relative))
+        continue;
+      g_autofree gchar *directory = g_canonicalize_filename (relative, origin);
+      if (private_library_dir (directory))
+        return g_build_filename (directory, VTE_SONAME, NULL);
+    }
+  return NULL;
+}
+
 gchar *
-terminal_build_id_read (const gchar *path)
+terminal_build_id_read_with_vte (const gchar *path, gchar **vte_path)
 {
   guint8 header[64], program[56];
   struct stat info, after;
   guint64 phoff, phsize, phnum;
   gboolean is64, little_endian;
   gchar *id = NULL;
+  LoadSegment loads[256], dynamic = { 0 };
+  guint count = 0;
   gint fd = g_open (path, O_RDONLY | O_CLOEXEC | O_NONBLOCK, 0);
 
+  if (vte_path != NULL)
+    *vte_path = NULL;
   if (fd < 0)
     return NULL;
   if (fstat (fd, &info) != 0 || !S_ISREG (info.st_mode)
@@ -126,7 +230,18 @@ terminal_build_id_read (const gchar *path)
         goto invalid;
       if (type == 4 && id == NULL)
         id = read_notes (fd, offset, size, little_endian);
+      if (vte_path != NULL && (type == 1 || type == 2))
+        {
+          LoadSegment entry = { read_integer (program + (is64 ? 16 : 8), is64 ? 8 : 4,
+                                               little_endian), offset, size };
+          if (type == 1)
+            loads[count++] = entry;
+          else
+            dynamic = entry;
+        }
     }
+  if (vte_path != NULL && id != NULL)
+    *vte_path = private_vte_path (fd, path, dynamic, loads, count, is64 ? 8 : 4, little_endian);
   if (fstat (fd, &after) != 0 || info.st_size != after.st_size
       || info.st_mtime != after.st_mtime || info.st_ctime != after.st_ctime)
     goto invalid;
@@ -138,8 +253,60 @@ terminal_build_id_read (const gchar *path)
   goto out;
 invalid:
   g_clear_pointer (&id, g_free);
+  if (vte_path != NULL)
+    g_clear_pointer (vte_path, g_free);
 out:
   close (fd);
+  return id;
+}
+
+gchar *
+terminal_build_id_read (const gchar *path)
+{
+  return terminal_build_id_read_with_vte (path, NULL);
+}
+
+#ifdef __linux__
+static int
+loaded_vte_id (struct dl_phdr_info *info, size_t size, void *data)
+{
+  const gchar *name = strrchr (info->dlpi_name, '/');
+  if (name == NULL || !g_str_has_prefix (name + 1, VTE_SONAME)
+      || (name[1 + strlen (VTE_SONAME)] != '\0' && name[1 + strlen (VTE_SONAME)] != '.'))
+    return 0;
+  for (guint i = 0; i < info->dlpi_phnum; i++)
+    {
+      const ElfW(Phdr) *note = &info->dlpi_phdr[i];
+      if (note->p_type != PT_NOTE || note->p_filesz < 12 || note->p_filesz > 65536)
+        continue;
+      for (guint j = 0; j < info->dlpi_phnum; j++)
+        {
+          const ElfW(Phdr) *load = &info->dlpi_phdr[j];
+          if (load->p_type == PT_LOAD && (load->p_flags & PF_R)
+              && note->p_vaddr >= load->p_vaddr && note->p_vaddr - load->p_vaddr <= load->p_filesz
+              && note->p_filesz <= load->p_filesz - (note->p_vaddr - load->p_vaddr))
+            {
+              gchar *id = note_id ((const guint8 *) (info->dlpi_addr + note->p_vaddr), note->p_filesz,
+                                   G_BYTE_ORDER == G_LITTLE_ENDIAN);
+              if (id != NULL)
+                {
+                  *(gchar **) data = id;
+                  return 1;
+                }
+            }
+        }
+    }
+  return 0;
+}
+#endif
+
+gchar *
+terminal_build_id_loaded_vte (void)
+{
+  gchar *id = NULL;
+#ifdef __linux__
+  dl_iterate_phdr (loaded_vte_id, &id);
+#endif
   return id;
 }
 

@@ -194,6 +194,7 @@ main (int argc, char **argv)
   gint nargc;
   gint n;
   const gchar *msg;
+  gboolean private_vte = FALSE;
 
 #ifdef HAVE_PRIVATE_VTE_SELECTION_FIX
   if (!vte_terminal_has_stream_selection_fix ())
@@ -201,6 +202,7 @@ main (int argc, char **argv)
       g_printerr ("The private VTE streaming-selection repair is missing.\n");
       return EXIT_FAILURE;
     }
+  private_vte = TRUE;
 #endif
 
   /* install required signal handlers */
@@ -214,7 +216,7 @@ main (int argc, char **argv)
 
   g_set_application_name (_("Xfce Terminal"));
 
-  terminal_build_monitor_initialize (argv[0]);
+  terminal_build_monitor_initialize (argv[0], private_vte);
 
   /* initialize GTK: do this before our parsing so GTK parses its options first */
   gtk_init (&argc, &argv);

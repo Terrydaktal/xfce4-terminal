@@ -165,11 +165,10 @@ test('terminal-update-helper', find_program('python3'),
 
 if get_option('patched-vte')
   selection_test_env = environment()
-  selection_test_env.prepend('LD_LIBRARY_PATH',
-    meson.project_build_root() / 'subprojects/vte-0.84.1/src')
+  selection_test_env.prepend('LD_LIBRARY_PATH', fs.parent(selection_vte.full_path()))
   test('terminal-stream-selection', find_program('python3'),
     args: files('test-terminal-stream-selection.py'), timeout: 35,
-    depends: vte_project.get_variable('libvte_gtk3'),
+    depends: selection_vte,
     env: selection_test_env, is_parallel: false)
 endif
 
@@ -180,6 +179,11 @@ if kwin_test.found()
   test('terminal-update-wayland', find_program('python3'),
     args: [files('test-terminal-update-wayland.py'), terminal_executable.full_path()],
     depends: terminal_executable, timeout: 120, is_parallel: false)
+  if get_option('patched-vte')
+    test('terminal-update-wayland-private-vte', find_program('python3'),
+      args: [files('test-terminal-update-wayland.py'), '--private-vte', terminal_executable.full_path()],
+      depends: terminal_executable, timeout: 120, is_parallel: false)
+  endif
   test('terminal-update-wayland-shell', find_program('python3'),
     args: [files('test-terminal-update-wayland.py'), '--shell', '--confirm-module',
            update_confirm_module.full_path(), terminal_executable.full_path()],

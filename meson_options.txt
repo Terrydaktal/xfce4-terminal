@@ -2,7 +2,14 @@ option(
   'patched-vte',
   type: 'boolean',
   value: true,
-  description: 'Build the pinned private VTE with the live-output selection repair',
+  description: 'Use a private SilkVTE renderer instead of the system VTE',
+)
+
+option(
+  'silkvte-build',
+  type: 'string',
+  value: 'auto',
+  description: 'GTK3 SilkVTE build directory: auto follows a sibling build in a checkout, an absolute path selects one, empty uses the archive',
 )
 
 option(

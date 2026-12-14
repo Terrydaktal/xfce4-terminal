@@ -14,8 +14,12 @@ typedef struct
 typedef struct
 {
   gchar *path;
+  gchar *canonical_path;
   gchar *id;
+  gchar *vte_path;
+  gchar *vte_id;
   struct stat info;
+  struct stat vte_info;
   GPtrArray *paths;
   gboolean executable;
 } BuildCheck;
@@ -25,6 +29,7 @@ struct _TerminalBuildMonitor
   GObject parent_instance;
   gchar *launch_path;
   gchar *running_id;
+  gchar *running_vte_id;
   TerminalBuildLaunchKind kind;
   GPtrArray *watches;
   BuildCheck *last_check;
@@ -33,10 +38,12 @@ struct _TerminalBuildMonitor
   gboolean checking;
   gboolean check_again;
   gboolean stale;
+  gboolean vte_stale;
 };
 
 static gchar *startup_path;
 static gchar *startup_id;
+static gchar *startup_vte_id;
 static TerminalBuildLaunchKind startup_kind;
 static TerminalBuildMonitor *shared_monitor;
 
@@ -60,7 +67,10 @@ check_free (gpointer data)
   BuildCheck *check = data;
 
   g_free (check->path);
+  g_free (check->canonical_path);
   g_free (check->id);
+  g_free (check->vte_id);
+  g_free (check->vte_path);
   g_ptr_array_unref (check->paths);
   g_free (check);
 }
@@ -78,6 +88,7 @@ terminal_build_monitor_finalize (GObject *object)
   g_clear_pointer (&monitor->last_check, check_free);
   g_free (monitor->launch_path);
   g_free (monitor->running_id);
+  g_free (monitor->running_vte_id);
   G_OBJECT_CLASS (terminal_build_monitor_parent_class)->finalize (object);
 }
 
@@ -222,21 +233,42 @@ check_worker (GTask *task,
   add_path (check->paths, resolved);
   check->path = terminal_build_monitor_resolve_executable (monitor);
   add_path (check->paths, check->path);
-  canonical = check->path != NULL ? realpath (check->path, NULL) : NULL;
-  add_path (check->paths, canonical);
-  g_free (canonical);
+  check->canonical_path = check->path != NULL ? realpath (check->path, NULL) : NULL;
+  add_path (check->paths, check->canonical_path);
   g_free (resolved);
 
   if (check->path != NULL && g_stat (check->path, &check->info) == 0 && S_ISREG (check->info.st_mode))
     {
       if (previous != NULL && previous->id != NULL
+          && g_strcmp0 (check->canonical_path, previous->canonical_path) == 0
           && g_strcmp0 (check->path, previous->path) == 0 && same_file (&check->info, &previous->info))
-        check->id = g_strdup (previous->id);
+        {
+          check->id = g_strdup (previous->id);
+          check->vte_path = g_strdup (previous->vte_path);
+        }
       else
-        check->id = terminal_build_id_read (check->path);
+        check->id = terminal_build_id_read_with_vte (check->path, &check->vte_path);
       if (g_stat (check->path, &after) != 0 || !same_file (&check->info, &after))
         g_clear_pointer (&check->id, g_free);
       check->executable = check->id != NULL && g_file_test (check->path, G_FILE_TEST_IS_EXECUTABLE);
+    }
+  if (check->vte_path != NULL)
+    {
+      add_path (check->paths, check->vte_path);
+      canonical = realpath (check->vte_path, NULL);
+      add_path (check->paths, canonical);
+      g_free (canonical);
+      if (g_stat (check->vte_path, &check->vte_info) == 0 && S_ISREG (check->vte_info.st_mode))
+        {
+          if (previous != NULL && g_strcmp0 (check->vte_path, previous->vte_path) == 0
+              && same_file (&check->vte_info, &previous->vte_info) && previous->vte_id != NULL)
+            check->vte_id = g_strdup (previous->vte_id);
+          else
+            check->vte_id = terminal_build_id_read (check->vte_path);
+          if (g_stat (check->vte_path, &after) != 0 || !same_file (&check->vte_info, &after))
+            g_clear_pointer (&check->vte_id, g_free);
+        }
+      check->executable &= check->vte_id != NULL;
     }
   g_task_return_pointer (task, check, check_free);
 }
@@ -285,8 +317,11 @@ check_finished (GObject *object,
 {
   TerminalBuildMonitor *monitor = TERMINAL_BUILD_MONITOR (object);
   BuildCheck *check = g_task_propagate_pointer (G_TASK (result), NULL);
-  gboolean stale = check->id != NULL && !g_str_equal (check->id, monitor->running_id);
+  gboolean vte_stale = check->executable && check->vte_id != NULL && monitor->running_vte_id != NULL
+    && !g_str_equal (check->vte_id, monitor->running_vte_id);
+  gboolean stale = check->id != NULL && (!g_str_equal (check->id, monitor->running_id) || vte_stale);
   gboolean changed = (check->id != NULL && stale != monitor->stale)
+                     || vte_stale != monitor->vte_stale
                      || terminal_build_monitor_has_update (monitor) != (stale && check->executable);
 
   /* Close the read-before-watch race, including a newly retargeted launcher. */
@@ -297,6 +332,7 @@ check_finished (GObject *object,
   /* A missing/partial candidate is unknown, not evidence that a stale build is fresh. */
   if (check->id != NULL)
     monitor->stale = stale;
+  monitor->vte_stale = vte_stale;
   if (changed)
     g_signal_emit_by_name (monitor, "changed");
   g_signal_emit_by_name (monitor, "checked");
@@ -336,12 +372,14 @@ fallback_check (gpointer data)
 
 static TerminalBuildMonitor *
 monitor_new (const gchar *id,
+             const gchar *vte_id,
              const gchar *launch_path,
              TerminalBuildLaunchKind kind)
 {
   TerminalBuildMonitor *monitor = g_object_new (TERMINAL_TYPE_BUILD_MONITOR, NULL);
 
   monitor->running_id = g_strdup (id);
+  monitor->running_vte_id = g_strdup (vte_id);
   monitor->launch_path = launch_path != NULL ? g_canonicalize_filename (launch_path, NULL) : NULL;
   monitor->kind = kind;
   if (monitor->running_id != NULL && monitor->launch_path != NULL)
@@ -358,7 +396,7 @@ terminal_build_monitor_new (const gchar *running_executable,
                             TerminalBuildLaunchKind kind)
 {
   gchar *id = terminal_build_id_read (running_executable);
-  TerminalBuildMonitor *monitor = monitor_new (id, launch_path, kind);
+  TerminalBuildMonitor *monitor = monitor_new (id, NULL, launch_path, kind);
 
   g_free (id);
   return monitor;
@@ -368,7 +406,7 @@ TerminalBuildMonitor *
 terminal_build_monitor_new_for_id (const gchar *running_id,
                                    const gchar *launch_path)
 {
-  return monitor_new (running_id, launch_path, TERMINAL_BUILD_LAUNCH_EXECUTABLE);
+  return monitor_new (running_id, NULL, launch_path, TERMINAL_BUILD_LAUNCH_EXECUTABLE);
 }
 
 gboolean
@@ -378,7 +416,7 @@ terminal_build_monitor_is_known (TerminalBuildMonitor *monitor)
 }
 
 void
-terminal_build_monitor_initialize (const gchar *argv0)
+terminal_build_monitor_initialize (const gchar *argv0, gboolean private_vte)
 {
   const gchar *path = g_getenv ("XFCE4_TERMINAL_LAUNCH_PATH");
   const gchar *kind = g_getenv ("XFCE4_TERMINAL_LAUNCH_KIND");
@@ -386,6 +424,7 @@ terminal_build_monitor_initialize (const gchar *argv0)
 
   g_clear_pointer (&startup_path, g_free);
   g_clear_pointer (&startup_id, g_free);
+  g_clear_pointer (&startup_vte_id, g_free);
   startup_kind = TERMINAL_BUILD_LAUNCH_EXECUTABLE;
   if (path != NULL && g_strcmp0 (kind, "repo-wrapper") == 0)
     {
@@ -403,6 +442,8 @@ terminal_build_monitor_initialize (const gchar *argv0)
   g_unsetenv ("XFCE4_TERMINAL_LAUNCH_PATH");
   g_unsetenv ("XFCE4_TERMINAL_LAUNCH_KIND");
   startup_id = terminal_build_id_read ("/proc/self/exe");
+  if (private_vte)
+    startup_vte_id = terminal_build_id_loaded_vte ();
 }
 
 TerminalBuildMonitor *
@@ -416,7 +457,7 @@ terminal_build_monitor_get (void)
           if (startup_path == NULL)
             startup_path = g_file_read_link ("/proc/self/exe", NULL);
         }
-      shared_monitor = monitor_new (startup_id, startup_path, startup_kind);
+      shared_monitor = monitor_new (startup_id, startup_vte_id, startup_path, startup_kind);
       g_object_add_weak_pointer (G_OBJECT (shared_monitor), (gpointer *) &shared_monitor);
     }
   else
@@ -436,4 +477,16 @@ terminal_build_monitor_has_update (TerminalBuildMonitor *monitor)
   g_return_val_if_fail (TERMINAL_IS_BUILD_MONITOR (monitor), FALSE);
   return monitor->stale && monitor->last_check != NULL
          && monitor->last_check->id != NULL && monitor->last_check->executable;
+}
+
+gboolean
+terminal_build_monitor_vte_is_stale (TerminalBuildMonitor *monitor)
+{
+  return monitor->vte_stale;
+}
+
+const gchar *
+terminal_build_monitor_get_running_vte_id (TerminalBuildMonitor *monitor)
+{
+  return monitor->running_vte_id;
 }

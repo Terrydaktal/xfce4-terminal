@@ -34,9 +34,26 @@ gio = dependency('gio-2.0', version: dependency_versions['glib'])
 json_glib = dependency('json-glib-1.0', version: '>= 1.6.0')
 gtk = dependency('gtk+-3.0', version: dependency_versions['gtk'])
 vte_install_rpath = ''
-if get_option('patched-vte')
-  # Keep this dependency private to the terminal: never replace the system VTE
-  # or export a library search path into shells and applications started here.
+silkvte_build = get_option('silkvte-build')
+if silkvte_build == 'auto'
+  silkvte_build = ''
+  # Source archives and distribution builds do not depend on adjacent checkouts.
+  if get_option('patched-vte') and fs.exists(meson.project_source_root() / '.git')
+    foreach repo : ['vte', 'silkvte']
+      candidate = fs.parent(meson.project_source_root()) / repo / 'build'
+      if fs.is_file(candidate / 'silkvte-identity.c') and fs.is_file(candidate / 'src/libvte-2.91.so.0')
+        silkvte_build = candidate
+        break
+      endif
+    endforeach
+  endif
+endif
+if silkvte_build != ''
+  if not get_option('patched-vte') or not fs.is_absolute(silkvte_build)
+    error('silkvte-build requires patched-vte=true and an absolute build directory')
+  endif
+  subdir('lib/xfce4-terminal')
+elif get_option('patched-vte')
   vte_project = subproject('vte', default_options: [
     'gtk3=true',
     'gtk4=false',
@@ -48,12 +65,17 @@ if get_option('patched-vte')
     'tests=false',
   ])
   vte = vte_project.get_variable('libvte_gtk3_dep')
+  selection_vte = vte_project.get_variable('libvte_gtk3')
+else
+  vte = dependency('vte-2.91', version: dependency_versions['vte'])
+endif
+if get_option('patched-vte')
+  # Keep this dependency private to the terminal: never replace the system VTE
+  # or export a library search path into shells and applications started here.
   vte_install_rpath = '$ORIGIN' / fs.relative_to(
     get_option('prefix') / get_option('libdir') / 'xfce4-terminal',
     get_option('prefix') / get_option('bindir'),
   )
-else
-  vte = dependency('vte-2.91', version: dependency_versions['vte'])
 endif
 pcre2 = dependency('libpcre2-8', version: dependency_versions['pcre2'])
 libxfce4ui = dependency('libxfce4ui-2', version: dependency_versions['xfce4'])

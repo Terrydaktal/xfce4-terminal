@@ -1433,7 +1433,7 @@ main (int argc, char **argv)
   g_assert_nonnull (build_directory);
   build_candidate = g_build_filename (build_directory, "xfce4-terminal", NULL);
   replace_build_candidate (self);
-  terminal_build_monitor_initialize (build_candidate);
+  terminal_build_monitor_initialize (build_candidate, FALSE);
   g_assert_null (g_getenv ("XFCE4_TERMINAL_LAUNCH_PATH"));
   g_assert_null (g_getenv ("XFCE4_TERMINAL_LAUNCH_KIND"));
   if (!gtk_init_check (&argc, &argv))

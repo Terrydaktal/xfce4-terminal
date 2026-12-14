@@ -4,6 +4,7 @@
 #include <json-glib/json-glib.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 #include "terminal-build-id.h"
@@ -26,6 +27,8 @@ typedef struct
   GSubprocess *helper;
   gchar *service, *owner, *uuid, *operation, *title;
   gchar *executable, *build_id, *log_path;
+  gchar *vte_path, *vte_id;
+  gint64 vte_stamp[5];
   gchar *application, *tab_uuid, *label;
   GPid application_pid;
   guint64 application_start;
@@ -108,6 +111,8 @@ update_unref (gpointer data)
   g_free (update->title);
   g_free (update->executable);
   g_free (update->build_id);
+  g_free (update->vte_path);
+  g_free (update->vte_id);
   g_free (update->log_path);
   g_free (update->application);
   g_free (update->tab_uuid);
@@ -274,6 +279,18 @@ spawn_helper (Update *update, GError **error)
                                      terminal_build_monitor_get_launch_kind (update->monitor)
                                        == TERMINAL_BUILD_LAUNCH_REPO_WRAPPER
                                        ? "repo-wrapper" : "executable");
+      if (update->vte_id != NULL)
+        {
+          JsonObject *vte = json_object_new ();
+          JsonArray *stamp = json_array_new ();
+          for (guint i = 0; i < G_N_ELEMENTS (update->vte_stamp); i++)
+            json_array_add_int_element (stamp, update->vte_stamp[i]);
+          json_object_set_string_member (vte, "path", update->vte_path);
+          json_object_set_array_member (vte, "stamp", stamp);
+          const gchar *running = terminal_build_monitor_get_running_vte_id (update->monitor);
+          json_object_set_boolean_member (vte, "changed", running != NULL && !g_str_equal (running, update->vte_id));
+          json_object_set_object_member (request, "private_vte", vte);
+        }
     }
   json_object_set_string_member (request, "job_id", update->operation);
   json_object_set_string_member (request, "service", update->service);
@@ -321,6 +338,37 @@ spawn_helper (Update *update, GError **error)
   return update->helper != NULL;
 }
 
+static gboolean
+vte_stamp (const gchar *path, gint64 values[5])
+{
+  GStatBuf info;
+  if (g_stat (path, &info) != 0 || !S_ISREG (info.st_mode))
+    return FALSE;
+  values[0] = info.st_dev;
+  values[1] = info.st_ino;
+  values[2] = info.st_size;
+#ifdef __linux__
+  values[3] = (gint64) info.st_mtim.tv_sec * G_GINT64_CONSTANT (1000000000) + info.st_mtim.tv_nsec;
+  values[4] = (gint64) info.st_ctim.tv_sec * G_GINT64_CONSTANT (1000000000) + info.st_ctim.tv_nsec;
+#else
+  values[3] = (gint64) info.st_mtime * G_GINT64_CONSTANT (1000000000);
+  values[4] = (gint64) info.st_ctime * G_GINT64_CONSTANT (1000000000);
+#endif
+  return TRUE;
+}
+
+static gchar *
+read_private_vte (const gchar *path, gint64 values[5])
+{
+  gint64 after[5];
+  if (!vte_stamp (path, values))
+    return NULL;
+  gchar *id = terminal_build_id_read (path);
+  if (!vte_stamp (path, after) || memcmp (values, after, sizeof after) != 0)
+    g_clear_pointer (&id, g_free);
+  return id;
+}
+
 static void
 prepare_worker (GTask *task, gpointer source, gpointer data, GCancellable *cancel)
 {
@@ -330,9 +378,12 @@ prepare_worker (GTask *task, gpointer source, gpointer data, GCancellable *cance
     {
       update->executable = resolve_executable (update);
       update->build_id = update->executable != NULL
-                           ? terminal_build_id_read (update->executable) : NULL;
+                           ? terminal_build_id_read_with_vte (update->executable, &update->vte_path) : NULL;
       if (update->build_id == NULL)
         fail (&error, _("The latest terminal executable has no usable ELF build ID."));
+      else if (update->vte_path != NULL
+               && (update->vte_id = read_private_vte (update->vte_path, update->vte_stamp)) == NULL)
+        fail (&error, _("The latest terminal's private VTE library is missing or incomplete."));
     }
   if (error == NULL
       && (update->connection = g_bus_get_sync (G_BUS_TYPE_SESSION, cancel, &error))
@@ -390,8 +441,12 @@ start_worker (GTask *task, gpointer source, gpointer data, GCancellable *cancel)
   if (update->application == NULL)
     {
       gchar *path = resolve_executable (update);
-      gchar *id = path != NULL ? terminal_build_id_read (path) : NULL;
-      if (g_strcmp0 (path, update->executable) != 0 || g_strcmp0 (id, update->build_id) != 0)
+      g_autofree gchar *vte = NULL;
+      gchar *id = path != NULL ? terminal_build_id_read_with_vte (path, &vte) : NULL;
+      gint64 stamp[5];
+      if (g_strcmp0 (path, update->executable) != 0 || g_strcmp0 (id, update->build_id) != 0
+          || g_strcmp0 (vte, update->vte_path) != 0
+          || (vte != NULL && (!vte_stamp (vte, stamp) || memcmp (stamp, update->vte_stamp, sizeof stamp) != 0)))
         fail (&error, _("The launch target changed after preview; original left untouched."));
       g_free (path);
       g_free (id);
