@@ -11,9 +11,6 @@ gboolean
 terminal_update_is_pending (GtkWindow *window);
 
 gboolean
-terminal_update_is_application_pending (GtkWindow *window);
-
-gboolean
 terminal_update_blocks_tab_restart (GtkWindow *window,
                                     const gchar *tab_uuid);
 
@@ -32,9 +29,9 @@ terminal_update_in_place (GtkWindow *window,
                           TerminalBuildMonitor *monitor);
 
 void
-terminal_update_in_place_confirmed (GtkWindow *window,
-                                    const gchar *window_uuid,
-                                    TerminalBuildMonitor *monitor);
+terminal_update_in_place_observed (GtkWindow *window,
+                                   const gchar *window_uuid,
+                                   TerminalBuildMonitor *monitor);
 
 void
 terminal_update_application (GtkWindow *window,

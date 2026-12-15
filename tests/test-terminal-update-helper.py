@@ -450,6 +450,49 @@ class Backend:
 
 
 class ReplacementTests(unittest.TestCase):
+    def test_fresh_preview_requires_the_same_original_scope(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "xfce4-terminal"
+            shutil.copyfile("/bin/true", binary)
+            binary.chmod(0o700)
+            request = dict(owner_pid=os.getpid(), owner_bus="old", window_uuid="window",
+                           window_title="Terminal", executable=str(binary), launch_path=str(binary),
+                           launch_kind="executable")
+            for change in (None, "start", "window", "tab", "foreground", "new-tab"):
+                with self.subTest(change=change):
+                    backend = Backend()
+                    original = core.Replacement(request, backend, "unused")
+                    retry = None
+                    try:
+                        original.capture()
+                        retry = core.Replacement(dict(request, expected_scope=original.preview_scope()),
+                                                 backend, "unused")
+                        owner = dict(original.snapshot["owner"], exe="/original (deleted)")
+                        if change == "start":
+                            owner["start"] += 1
+                        elif change == "window":
+                            backend.kwin = Mock(return_value=dict(window(), id="different-window"))
+                        elif change == "tab":
+                            backend.record["tab_uuid"] = "different-tab"
+                        elif change == "foreground":
+                            backend.record["foreground_pgid"] += 1
+                        elif change == "new-tab":
+                            backend.records = Mock(return_value=[backend.record, dict(backend.record,
+                                tab_uuid="new-tab", active=False)])
+                        with patch.object(core, "identity", return_value=owner):
+                            if change is None:
+                                retry.capture()
+                                self.assertEqual(retry.preview_scope(), original.preview_scope())
+                            else:
+                                with self.assertRaisesRegex(processes.UpdateError, "original window or tabs changed"):
+                                    retry.capture()
+                                self.assertIsNone(retry.snapshot)
+                        self.assertFalse(backend.closed)
+                    finally:
+                        original.cleanup()
+                        if retry is not None:
+                            retry.cleanup()
+
     def test_interrupted_recovery_keeps_original_hold_until_native_cleanup(self):
         for preserve in (True, False):
             with self.subTest(preserve=preserve):
@@ -466,8 +509,18 @@ class ReplacementTests(unittest.TestCase):
             with self.subTest(action=action):
                 backend = mechanics.Backend.__new__(mechanics.Backend)
                 backend.replacement = Mock()
+                backend.cancelled = threading.Event()
                 backend.operate(action, {})
                 backend.replacement.recover.assert_called_once_with(preserve_original=preserve)
+
+    def test_cancelled_preview_does_not_touch_the_original(self):
+        backend = mechanics.Backend.__new__(mechanics.Backend)
+        backend.replacement = Mock()
+        backend.cancelled = threading.Event()
+        backend.confirmed = threading.Event()
+        backend.cancelled.set()
+        self.assertEqual(backend.operate("Discard", {}), dict(original_closed=False))
+        backend.replacement.recover.assert_not_called()
 
     def run_staging(self, fault=None):
         backend = Backend()

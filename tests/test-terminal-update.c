@@ -29,7 +29,12 @@ typedef enum
   APPLICATION_CODEX,
   APPLICATION_PI,
   APPLICATION_FISH,
-  APPLICATION_AGY
+  APPLICATION_AGY,
+  REPUBLISH,
+  REPUBLISH_TWICE,
+  REPUBLISH_SCOPE_CHANGED,
+  REPUBLISH_CANCEL_REFUSED,
+  REPUBLISH_OBSERVED
 } Scenario;
 
 typedef struct
@@ -86,7 +91,16 @@ setup (Fixture *fixture, gconstpointer data)
   fixture->directory = g_dir_make_tmp ("terminal-owned-update.XXXXXX", &error);
   g_assert_no_error (error);
   fixture->alias = g_build_filename (fixture->directory, "xfce4-terminal", NULL);
-  g_assert_cmpint (symlink (candidate, fixture->alias), ==, 0);
+  if (fixture->scenario >= REPUBLISH)
+    {
+      g_autofree gchar *contents = NULL;
+      gsize size;
+      g_assert_true (g_file_get_contents ("/usr/bin/false", &contents, &size, &error));
+      g_assert_true (g_file_set_contents (fixture->alias, contents, size, &error));
+      g_assert_cmpint (g_chmod (fixture->alias, 0700), ==, 0);
+    }
+  else
+    g_assert_cmpint (symlink (candidate, fixture->alias), ==, 0);
   fixture->monitor = terminal_build_monitor_new (
     fixture->scenario == NO_UPDATE ? candidate : "/usr/bin/true",
     fixture->alias, TERMINAL_BUILD_LAUNCH_EXECUTABLE);
@@ -159,7 +173,8 @@ teardown (Fixture *fixture, gconstpointer data)
 static void
 test_update (Fixture *fixture, gconstpointer data)
 {
-  gboolean application = fixture->scenario >= APPLICATION_CODEX;
+  gboolean application = fixture->scenario >= APPLICATION_CODEX && fixture->scenario <= APPLICATION_AGY;
+  gboolean repreviews = fixture->scenario >= REPUBLISH && fixture->scenario < REPUBLISH_CANCEL_REFUSED;
   if (application)
     {
       const gchar *names[] = { "codex", "pi", "fish", "agy" };
@@ -169,8 +184,8 @@ test_update (Fixture *fixture, gconstpointer data)
       terminal_update_application (fixture->window, fixture->uuid, fixture->uuid,
                                    name, "Update Application", getpid (), 44);
     }
-  else if (fixture->scenario == PRECONFIRMED_API)
-    terminal_update_in_place_confirmed (fixture->window, fixture->uuid, fixture->monitor);
+  else if (fixture->scenario == PRECONFIRMED_API || fixture->scenario == REPUBLISH_OBSERVED)
+    terminal_update_in_place_observed (fixture->window, fixture->uuid, fixture->monitor);
   else
     {
       terminal_update_in_place (fixture->window, fixture->uuid, fixture->monitor);
@@ -199,7 +214,8 @@ test_update (Fixture *fixture, gconstpointer data)
   if (fixture->scenario == CLOSE_PREPARING)
     gtk_widget_destroy (GTK_WIDGET (fixture->window));
   else if (fixture->scenario == TMUX || fixture->scenario == AUTO_FISH
-           || fixture->scenario == AUTO_NON_TMUX || fixture->scenario == PRECONFIRMED_API || application)
+           || fixture->scenario == AUTO_NON_TMUX || fixture->scenario == PRECONFIRMED_API
+           || fixture->scenario == REPUBLISH || application)
     g_assert_null (dialog);
   else
     g_assert_nonnull (dialog);
@@ -209,12 +225,15 @@ test_update (Fixture *fixture, gconstpointer data)
     pump ();
   g_assert_false (terminal_update_is_pending (fixture->window));
   g_assert_cmpuint (count (fixture, "begins"), ==,
-                    fixture->scenario == NO_SERVICE ? 0 : 1);
+                    repreviews ? 2 : fixture->scenario == NO_SERVICE ? 0 : 1);
+  if (repreviews)
+    g_assert_cmpuint (count (fixture, "cancelled_before_retry"), ==, 1);
   g_assert_cmpuint (count (fixture, "starts"), ==,
                     fixture->scenario == TMUX
                         || fixture->scenario == AUTO_FISH
                         || fixture->scenario == AUTO_NON_TMUX
                         || fixture->scenario == PRECONFIRMED_API
+                        || fixture->scenario == REPUBLISH
                         || application
                         || fixture->scenario == START_FAILED
                         || fixture->scenario == COMPLETED_FAILURE
@@ -274,6 +293,13 @@ terminal_update_register_tests (const char *executable)
       gchar *path = g_strconcat ("/terminal/update/one-click-", applications[i], "-application", NULL);
       g_test_add (path, Fixture, GUINT_TO_POINTER (APPLICATION_CODEX + i), setup, test_update, teardown);
       g_free (path);
+    }
+  static const gchar *repreviews[] = { "republished-build", "republished-twice", "republished-scope-changed",
+                                      "republished-cancel-refused", "republished-observed" };
+  for (guint i = 0; i < G_N_ELEMENTS (repreviews); i++)
+    {
+      g_autofree gchar *path = g_strconcat ("/terminal/update/", repreviews[i], NULL);
+      g_test_add (path, Fixture, GUINT_TO_POINTER (REPUBLISH + i), setup, test_update, teardown);
     }
   g_test_add ("/terminal/update/no-new-build", Fixture,
               GUINT_TO_POINTER (NO_UPDATE), setup, test_no_update, teardown);

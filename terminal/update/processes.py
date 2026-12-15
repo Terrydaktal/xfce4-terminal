@@ -34,9 +34,12 @@ def alive(saved):
         return False
 
 
-def same_tabs(first, second, stopped=False):
+def tab_scope(records, stopped=False):
     keys = ("window_uuid", "tab_uuid", "active", "working_directory")
     if not stopped:
         keys += ("child_pid", "foreground_pgid", "pty")
-    return len(first) == len(second) and all(
-        all(a.get(key) == b.get(key) for key in keys) for a, b in zip(first, second, strict=True))
+    return tuple(tuple(row.get(key) for key in keys) for row in records)
+
+
+def same_tabs(first, second, stopped=False):
+    return tab_scope(first, stopped) == tab_scope(second, stopped)

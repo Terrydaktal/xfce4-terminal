@@ -520,10 +520,10 @@ terminal_gdbus_update (TerminalApp *app, GDBusConnection *connection, const gcha
         g_dbus_method_invocation_return_error (invocation, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
                                               "Explicit terminal update consent is required");
       else if (terminal_gdbus_window_restarting (window)
-               || terminal_update_is_application_pending (GTK_WINDOW (window)))
+               || terminal_update_is_pending (GTK_WINDOW (window)))
         g_dbus_method_invocation_return_error (invocation, G_IO_ERROR, G_IO_ERROR_BUSY,
-                                              "A program replacement is already using this window");
-      else if (!terminal_build_monitor_has_update (monitor) && !terminal_update_is_pending (GTK_WINDOW (window)))
+                                              "An update is already using this window");
+      else if (!terminal_build_monitor_has_update (monitor))
         g_dbus_method_invocation_return_error (invocation, G_IO_ERROR, G_IO_ERROR_FAILED,
                                               "No newer terminal build is available");
       else if (g_strcmp0 (G_OBJECT_TYPE_NAME (window), "TerminalWindowDropdown") == 0)
@@ -531,10 +531,7 @@ terminal_gdbus_update (TerminalApp *app, GDBusConnection *connection, const gcha
                                               "Drop-down terminals cannot be updated in place");
       else
         {
-          if (confirmed)
-            terminal_update_in_place_confirmed (GTK_WINDOW (window), uuid, monitor);
-          else
-            terminal_update_in_place (GTK_WINDOW (window), uuid, monitor);
+          terminal_update_in_place_observed (GTK_WINDOW (window), uuid, monitor);
           g_dbus_method_invocation_return_value (invocation,
               g_variant_new ("(s)", terminal_update_get_service (GTK_WINDOW (window))));
         }

@@ -1,5 +1,6 @@
 """Application-agnostic terminal staging, PTY gates and window handover mechanics."""
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,7 +14,7 @@ import tempfile
 import termios
 import time
 
-from processes import UpdateError, alive, identity, same_tabs
+from processes import UpdateError, alive, identity, same_tabs, tab_scope
 
 
 def verify_binary(pid, expected):
@@ -196,6 +197,13 @@ class Replacement:
         self.descriptor = None
         self.released = self.closed = False
 
+    def preview_scope(self):
+        snapshot = self.snapshot
+        owner = snapshot["owner"]
+        # The original executable may acquire a "(deleted)" suffix during a rebuild.
+        scope = (owner["pid"], owner["start"], snapshot["window"]["id"], tab_scope(snapshot["records"]))
+        return hashlib.sha256(json.dumps(scope, separators=(",", ":")).encode()).hexdigest()
+
     def capture(self):
         if self.snapshot is not None:
             self.preflight()
@@ -231,6 +239,9 @@ class Replacement:
                              pinned=[metadata.st_dev, metadata.st_ino, metadata.st_size, metadata.st_mtime_ns])
         if vte is not None:
             self.snapshot["private_vte"] = vte
+        if (expected := request.get("expected_scope")) is not None and self.preview_scope() != expected:
+            self.snapshot = None
+            raise UpdateError("The original window or tabs changed during the retry; nothing was stopped")
         return self.snapshot
 
     def preflight(self, stopped=False):

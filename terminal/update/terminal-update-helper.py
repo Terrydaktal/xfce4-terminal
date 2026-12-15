@@ -4,6 +4,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import sys
 import tempfile
@@ -113,7 +114,7 @@ class Backend:
             if method != "GetStatus" and sender != self.request["owner_bus"]:
                 raise UpdateError("Only the requesting terminal can confirm or cancel this update")
             if method == "Confirm":
-                if self.status["phase"] != "ready":
+                if self.status["phase"] != "ready" or self.cancelled.is_set():
                     raise UpdateError("The update is not awaiting confirmation")
                 if values[0]:
                     self.confirmed.set()
@@ -125,7 +126,10 @@ class Backend:
             elif method != "GetStatus":
                 raise UpdateError("Unknown update method")
             with self.lock:
-                payload = json.dumps(self.status)
+                report = self.status.copy()
+            if method == "Cancel":
+                report["preview_cancelled"] = not self.confirmed.is_set() and self.cancelled.is_set()
+            payload = json.dumps(report)
             invocation.return_value(self.GLib.Variant("(s)", (payload,)))
         except Exception as error:
             invocation.return_dbus_error("org.xfce.Terminal.Update1.Refused", str(error))
@@ -134,6 +138,8 @@ class Backend:
         if action == "Publish":
             if value.get("phase") not in ("preparing", "ready", "running", "closing", "complete", "failed"):
                 raise UpdateError("Unknown lifecycle phase")
+            if value["phase"] == "ready":
+                value = dict(value, preview_scope=self.replacement.preview_scope())
             self.publish(value)
             return {}
         if action == "AwaitConfirmation":
@@ -148,6 +154,8 @@ class Backend:
         if action == "Release": return self.replacement.release()
         if action == "Records": return self.replacement.records()
         if action == "Commit": return self.replacement.commit()
+        if action == "Discard" and self.cancelled.is_set() and not self.confirmed.is_set():
+            return dict(original_closed=False)  # A cancelled preview never acquired a hold.
         if action in ("Discard", "Recover"):
             return self.replacement.recover(preserve_original=action == "Recover")
         raise UpdateError("Unknown generic terminal operation")
@@ -391,6 +399,10 @@ def serve(request):
     process = request.get("process")
     if request["service"] != expected:
         raise UpdateError("Invalid terminal update service or launch metadata")
+    if "expected_scope" in request and (process is not None
+            or not isinstance(request["expected_scope"], str)
+            or not re.fullmatch(r"[0-9a-f]{64}", request["expected_scope"])):
+        raise UpdateError("Invalid terminal update retry scope")
     if process is None:
         if ("executable" not in request or "launch_path" not in request
                 or request.get("launch_kind") not in ("executable", "repo-wrapper")):

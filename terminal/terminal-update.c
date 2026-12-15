@@ -28,14 +28,21 @@ typedef struct
   gchar *service, *owner, *uuid, *operation, *title;
   gchar *executable, *build_id, *log_path;
   gchar *vte_path, *vte_id;
-  gint64 vte_stamp[5];
+  gint64 executable_stamp[5], vte_stamp[5];
+  gchar *preview_scope;
   gchar *application, *tab_uuid, *label;
   GPid application_pid;
   guint64 application_start;
   gulong destroy_id;
   GPtrArray *held_screens;
-  gboolean destroyed, handoff, confirmed;
+  gboolean destroyed, handoff, confirmed, allow_repreview, retried;
 } Update;
+
+typedef enum
+{
+  UPDATE_STARTED,
+  UPDATE_REPREVIEW
+} StartResult;
 
 typedef struct
 {
@@ -83,6 +90,26 @@ cancel_helper (Update *update)
 }
 
 static void
+clear_attempt (Update *update)
+{
+  g_clear_object (&update->helper_exited);
+  g_clear_object (&update->connection);
+  g_clear_object (&update->helper);
+  g_clear_pointer (&update->service, g_free);
+  g_clear_pointer (&update->owner, g_free);
+  g_clear_pointer (&update->operation, g_free);
+  g_clear_pointer (&update->log_path, g_free);
+}
+
+static void
+new_attempt (Update *update)
+{
+  update->operation = g_uuid_string_random ();
+  g_autofree gchar *compact = g_strdelimit (g_strdup (update->operation), "-", '_');
+  update->service = g_strconcat ("org.xfce.Terminal5.Update.i", compact, NULL);
+}
+
+static void
 update_unref (gpointer data)
 {
   Update *update = data;
@@ -101,19 +128,14 @@ update_unref (gpointer data)
   g_object_unref (update->window);
   g_clear_object (&update->monitor);
   g_object_unref (update->cancel);
-  g_clear_object (&update->helper_exited);
-  g_clear_object (&update->connection);
-  g_clear_object (&update->helper);
-  g_free (update->service);
-  g_free (update->owner);
+  clear_attempt (update);
   g_free (update->uuid);
-  g_free (update->operation);
   g_free (update->title);
   g_free (update->executable);
   g_free (update->build_id);
   g_free (update->vte_path);
   g_free (update->vte_id);
-  g_free (update->log_path);
+  g_free (update->preview_scope);
   g_free (update->application);
   g_free (update->tab_uuid);
   g_free (update->label);
@@ -214,6 +236,18 @@ wait_for_state (Update *update, gboolean preparing, GError **error)
           if (preserves == NULL
               || json_node_get_value_type (preserves) != G_TYPE_BOOLEAN)
             fail (error, _ ("Invalid terminal update plan."));
+          else if (update->application == NULL)
+            {
+              const gchar *scope = string_member (status, "preview_scope");
+              if (update->retried)
+                {
+                  if (g_strcmp0 (scope, update->preview_scope) != 0)
+                    fail (error, _ ("The original window or tabs changed during the retry; nothing was stopped."));
+                }
+              else if (scope != NULL && strlen (scope) == 64
+                       && strspn (scope, "0123456789abcdef") == 64)
+                update->preview_scope = g_strdup (scope);
+            }
         }
       else if (!done && g_strcmp0 (phase, "preparing") != 0
                && g_strcmp0 (phase, "ready") != 0
@@ -273,6 +307,8 @@ spawn_helper (Update *update, GError **error)
   else
     {
       json_object_set_string_member (request, "executable", update->executable);
+      if (update->retried)
+        json_object_set_string_member (request, "expected_scope", update->preview_scope);
       json_object_set_string_member (request, "launch_path",
                                      terminal_build_monitor_get_launch_path (update->monitor));
       json_object_set_string_member (request, "launch_kind",
@@ -339,7 +375,7 @@ spawn_helper (Update *update, GError **error)
 }
 
 static gboolean
-vte_stamp (const gchar *path, gint64 values[5])
+file_stamp (const gchar *path, gint64 values[5])
 {
   GStatBuf info;
   if (g_stat (path, &info) != 0 || !S_ISREG (info.st_mode))
@@ -358,13 +394,13 @@ vte_stamp (const gchar *path, gint64 values[5])
 }
 
 static gchar *
-read_private_vte (const gchar *path, gint64 values[5])
+read_build (const gchar *path, gchar **vte_path, gint64 values[5])
 {
   gint64 after[5];
-  if (!vte_stamp (path, values))
+  if (path == NULL || !file_stamp (path, values))
     return NULL;
-  gchar *id = terminal_build_id_read (path);
-  if (!vte_stamp (path, after) || memcmp (values, after, sizeof after) != 0)
+  gchar *id = terminal_build_id_read_with_vte (path, vte_path);
+  if (!file_stamp (path, after) || memcmp (values, after, sizeof after) != 0)
     g_clear_pointer (&id, g_free);
   return id;
 }
@@ -376,14 +412,27 @@ prepare_worker (GTask *task, gpointer source, gpointer data, GCancellable *cance
   GError *error = NULL;
   if (update->application == NULL)
     {
-      update->executable = resolve_executable (update);
-      update->build_id = update->executable != NULL
-                           ? terminal_build_id_read_with_vte (update->executable, &update->vte_path) : NULL;
-      if (update->build_id == NULL)
+      g_autofree gchar *path = resolve_executable (update);
+      g_autofree gchar *vte = NULL;
+      g_autofree gchar *id = read_build (path, &vte, update->executable_stamp);
+      if (update->retried && (g_strcmp0 (path, update->executable) != 0
+                              || (id != NULL && g_strcmp0 (vte, update->vte_path) != 0)))
+        fail (&error, _ ("The launch path changed during the retry; original left untouched."));
+      else if (id == NULL)
         fail (&error, _("The latest terminal executable has no usable ELF build ID."));
-      else if (update->vte_path != NULL
-               && (update->vte_id = read_private_vte (update->vte_path, update->vte_stamp)) == NULL)
-        fail (&error, _("The latest terminal's private VTE library is missing or incomplete."));
+      else
+        {
+          g_free (update->executable);
+          g_free (update->build_id);
+          g_free (update->vte_path);
+          g_free (update->vte_id);
+          update->executable = g_steal_pointer (&path);
+          update->build_id = g_steal_pointer (&id);
+          update->vte_path = g_steal_pointer (&vte);
+          update->vte_id = update->vte_path != NULL ? read_build (update->vte_path, NULL, update->vte_stamp) : NULL;
+          if (update->vte_path != NULL && update->vte_id == NULL)
+            fail (&error, _("The latest terminal's private VTE library is missing or incomplete."));
+        }
     }
   if (error == NULL
       && (update->connection = g_bus_get_sync (G_BUS_TYPE_SESSION, cancel, &error))
@@ -440,16 +489,40 @@ start_worker (GTask *task, gpointer source, gpointer data, GCancellable *cancel)
   GError *error = NULL;
   if (update->application == NULL)
     {
-      gchar *path = resolve_executable (update);
+      g_autofree gchar *path = resolve_executable (update);
       g_autofree gchar *vte = NULL;
-      gchar *id = path != NULL ? terminal_build_id_read_with_vte (path, &vte) : NULL;
-      gint64 stamp[5];
-      if (g_strcmp0 (path, update->executable) != 0 || g_strcmp0 (id, update->build_id) != 0
-          || g_strcmp0 (vte, update->vte_path) != 0
-          || (vte != NULL && (!vte_stamp (vte, stamp) || memcmp (stamp, update->vte_stamp, sizeof stamp) != 0)))
+      gint64 stamp[5], library[5];
+      g_autofree gchar *id = read_build (path, &vte, stamp);
+      if (g_strcmp0 (path, update->executable) != 0
+          || (id != NULL && g_strcmp0 (vte, update->vte_path) != 0))
         fail (&error, _("The launch target changed after preview; original left untouched."));
-      g_free (path);
-      g_free (id);
+      else if (id == NULL || g_strcmp0 (id, update->build_id) != 0
+               || memcmp (stamp, update->executable_stamp, sizeof stamp) != 0
+               || (vte != NULL && (!file_stamp (vte, library) || memcmp (library, update->vte_stamp, sizeof library) != 0)))
+        {
+          if (!update->allow_repreview || update->retried || update->preview_scope == NULL)
+            fail (&error, update->retried
+                            ? _ ("The terminal build changed again during the retry; original left untouched.")
+                            : _ ("The terminal build changed after preview; original left untouched."));
+          else
+            {
+              /* Only an acknowledged cancellation before sending Confirm can be retried. */
+              JsonNode *node = call (update, "Cancel", NULL, &error);
+              if (node != NULL)
+                {
+                  JsonNode *ack = json_object_get_member (json_node_get_object (node), "preview_cancelled");
+                  gboolean cancelled = ack != NULL && json_node_get_value_type (ack) == G_TYPE_BOOLEAN
+                                       && json_node_get_boolean (ack);
+                  json_node_free (node);
+                  if (cancelled)
+                    {
+                      g_task_return_int (task, UPDATE_REPREVIEW);
+                      return;
+                    }
+                  fail (&error, _ ("The stale preview could not be cancelled; no automatic retry was performed."));
+                }
+            }
+        }
     }
   if (error == NULL)
     {
@@ -463,7 +536,7 @@ start_worker (GTask *task, gpointer source, gpointer data, GCancellable *cancel)
   if (error != NULL)
     g_task_return_error (task, error);
   else
-    g_task_return_boolean (task, TRUE);
+    g_task_return_int (task, UPDATE_STARTED);
 }
 
 static void
@@ -484,24 +557,34 @@ show_error (Update *update, GError *error)
 }
 
 static void
-start_done (GObject *source, GAsyncResult *result, gpointer data)
-{
-  Update *update = g_task_get_task_data (G_TASK (result));
-  GError *error = NULL;
-  if (!g_task_propagate_boolean (G_TASK (result), &error))
-    {
-      show_error (update, error);
-      g_error_free (error);
-    }
-}
-
-static void
 run_worker (Update *update, GTaskThreadFunc worker, GAsyncReadyCallback callback)
 {
   GTask *task = g_task_new (NULL, update->cancel, callback, NULL);
   g_task_set_task_data (task, update_ref (update), update_unref);
   g_task_run_in_thread (task, worker);
   g_object_unref (task);
+}
+
+static void prepare_done (GObject *source, GAsyncResult *result, gpointer data);
+
+static void
+start_done (GObject *source, GAsyncResult *result, gpointer data)
+{
+  Update *update = g_task_get_task_data (G_TASK (result));
+  GError *error = NULL;
+  gssize outcome = g_task_propagate_int (G_TASK (result), &error);
+  if (error != NULL)
+    {
+      show_error (update, error);
+      g_error_free (error);
+    }
+  else if (outcome == UPDATE_REPREVIEW && !update->destroyed)
+    {
+      clear_attempt (update);
+      update->retried = TRUE;
+      new_attempt (update);
+      run_worker (update, prepare_worker, prepare_done);
+    }
 }
 
 static void
@@ -535,13 +618,6 @@ terminal_update_is_pending (GtkWindow *window)
 {
   return g_object_get_data (G_OBJECT (window), PENDING_KEY) != NULL
          || g_getenv ("XFCE4_TERMINAL_UPDATE_SERVICE") != NULL;
-}
-
-gboolean
-terminal_update_is_application_pending (GtkWindow *window)
-{
-  Update *update = g_object_get_data (G_OBJECT (window), PENDING_KEY);
-  return update != NULL && update->application != NULL;
 }
 
 gboolean
@@ -610,7 +686,7 @@ terminal_update_authorize_close (GtkWindow *window, const gchar *service, const 
 static void
 terminal_update_begin (GtkWindow *window, const gchar *window_uuid, TerminalBuildMonitor *monitor,
                        const gchar *tab_uuid, const gchar *application, const gchar *label,
-                       GPid pid, guint64 start_ticks)
+                       GPid pid, guint64 start_ticks, gboolean allow_repreview)
 {
   g_return_if_fail (GTK_IS_WINDOW (window));
   g_return_if_fail (window_uuid != NULL
@@ -624,10 +700,7 @@ terminal_update_begin (GtkWindow *window, const gchar *window_uuid, TerminalBuil
   g_atomic_ref_count_init (&update->refs);
   update->window = g_object_ref (window);
   update->uuid = g_strdup (window_uuid);
-  update->operation = g_uuid_string_random ();
-  gchar *compact = g_strdelimit (g_strdup (update->operation), "-", '_');
-  update->service = g_strconcat ("org.xfce.Terminal5.Update.i", compact, NULL);
-  g_free (compact);
+  new_attempt (update);
   update->title = g_strdup (gtk_window_get_title (window) != NULL
                               ? gtk_window_get_title (window)
                               : "");
@@ -637,6 +710,7 @@ terminal_update_begin (GtkWindow *window, const gchar *window_uuid, TerminalBuil
   update->tab_uuid = g_strdup (tab_uuid);
   update->application_pid = pid;
   update->application_start = start_ticks;
+  update->allow_repreview = allow_repreview;
   update->cancel = g_cancellable_new ();
   g_object_set_data (G_OBJECT (window), PENDING_KEY, update);
   update->destroy_id = g_signal_connect (
@@ -648,13 +722,14 @@ terminal_update_begin (GtkWindow *window, const gchar *window_uuid, TerminalBuil
 void
 terminal_update_in_place (GtkWindow *window, const gchar *window_uuid, TerminalBuildMonitor *monitor)
 {
-  terminal_update_begin (window, window_uuid, monitor, NULL, NULL, _("Update Terminal"), 0, 0);
+  terminal_update_begin (window, window_uuid, monitor, NULL, NULL, _("Update Terminal"), 0, 0, TRUE);
 }
 
 void
-terminal_update_in_place_confirmed (GtkWindow *window, const gchar *window_uuid, TerminalBuildMonitor *monitor)
+terminal_update_in_place_observed (GtkWindow *window, const gchar *window_uuid, TerminalBuildMonitor *monitor)
 {
-  terminal_update_in_place (window, window_uuid, monitor);
+  /* The D-Bus entry points hand out a single helper name to observe. */
+  terminal_update_begin (window, window_uuid, monitor, NULL, NULL, _("Update Terminal"), 0, 0, FALSE);
 }
 
 void
@@ -664,5 +739,5 @@ terminal_update_application (GtkWindow *window, const gchar *window_uuid, const 
   g_return_if_fail (tab_uuid != NULL && g_uuid_string_is_valid (tab_uuid));
   g_return_if_fail (application != NULL && pid > 1 && start_ticks > 0);
   terminal_update_begin (window, window_uuid, NULL,
-                         tab_uuid, application, label, pid, start_ticks);
+                         tab_uuid, application, label, pid, start_ticks, FALSE);
 }
