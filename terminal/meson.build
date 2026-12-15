@@ -86,7 +86,8 @@ terminal_executable = executable(
   'xfce4-terminal',
   terminal_sources,
   sources: xfce_revision_h[0],
-  c_args: [
+  # GLib's test executables require assertions, even in release builds.
+  c_args: (optimization in ['3', 's'] ? ['-DG_DISABLE_ASSERT'] : []) + [
     '-DG_LOG_DOMAIN="@0@"'.format('xfce4-terminal'),
   ],
   include_directories: [

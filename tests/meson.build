@@ -167,7 +167,7 @@ if get_option('patched-vte')
   selection_test_env = environment()
   selection_test_env.prepend('LD_LIBRARY_PATH', fs.parent(selection_vte.full_path()))
   test('terminal-stream-selection', find_program('python3'),
-    args: files('test-terminal-stream-selection.py'), timeout: 35,
+    args: files('test-terminal-stream-selection.py'), timeout: 45,
     depends: selection_vte,
     env: selection_test_env, is_parallel: false)
 endif

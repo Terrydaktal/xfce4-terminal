@@ -197,7 +197,6 @@ elif optimization in ['3', 's']
   extra_cflags += [
     '-DNDEBUG',
     '-DG_DISABLE_CAST_CHECKS',
-    '-DG_DISABLE_ASSERT',
   ]
 endif
 

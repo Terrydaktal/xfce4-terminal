@@ -1,0 +1,105 @@
+{
+  "schema_version": 1,
+  "scope": "Smooth scrolling in GTK3 Xfce Terminal and its private SilkVTE library",
+  "artifacts": ["SilkVTE GTK3", "Xfce Terminal release with private GTK3 renderer"],
+  "environments": {
+    "x11": "Isolated Xvfb and D-Bus, 1x and 2x, real widget, virtual 60/120/180 Hz presentation timestamps",
+    "tmux": "Disposable servers for current and legacy drag protocols",
+    "wayland": "Virtual KWin for window update and private library replacement"
+  },
+  "test_owners": {
+    "test-live-scroll-gtk3": "SilkVTE src/live-scroll-test.c",
+    "scroll-motion-1x": "SilkVTE src/scroll-motion-test.c",
+    "scroll-motion-2x": "SilkVTE src/scroll-motion-test.c",
+    "terminal-mouse": "tests/test-terminal-mouse.c",
+    "terminal-smooth-scroll": "tests/test-terminal-smooth-scroll.c",
+    "terminal-stream-selection": "tests/test-terminal-stream-selection.py",
+    "terminal-update-wayland-private-vte": "tests/test-terminal-update-wayland.py"
+  },
+  "contracts": [
+    {
+      "id": "OUTPUT-01",
+      "behavior": "Reveal from the top until full, then scroll tool pairs and status updates without replay or a split",
+      "targets": ["test-live-scroll-gtk3"],
+      "tests": ["/live-scroll/insert/reveal", "/live-scroll/first-overflow", "/live-scroll/full/multi-result", "/live-scroll/sync/tool", "/live-scroll/stream/prefill-batch", "/live-scroll/stream/wrapped-activity"]
+    },
+    {
+      "id": "OUTPUT-02",
+      "behavior": "The unchanged region of each masked PTY replay must translate as one image and reach the exact final displacement",
+      "targets": ["scroll-motion-1x", "scroll-motion-2x"],
+      "tests": ["/motion/pi.txt/120Hz-lag20", "/motion/codex.txt/180Hz-lag20"]
+    },
+    {
+      "id": "OUTPUT-03",
+      "behavior": "Commands move with the transcript above fixed controls and replacement headings precede new results",
+      "targets": ["scroll-motion-1x", "scroll-motion-2x"],
+      "tests": ["/motion/redraw/panel-pair", "/motion/redraw/panel-adjacent", "/motion/redraw/preview-pair"]
+    },
+    {
+      "id": "OUTPUT-04",
+      "behavior": "A transient tail erase preserves the last complete frame while a lasting erase becomes visible",
+      "targets": ["scroll-motion-1x", "scroll-motion-2x"],
+      "tests": ["/motion/redraw/clear-tail", "/motion/redraw/clear-panel", "/motion/redraw/clear-visible"]
+    },
+    {
+      "id": "OUTPUT-05",
+      "behavior": "A provisional insert followed by a full rewrite leaves a single stationary prompt and footer",
+      "targets": ["scroll-motion-1x", "scroll-motion-2x"],
+      "tests": ["/motion/redraw/insert-tail", "/motion/redraw/insert-screen"]
+    },
+    {
+      "id": "OUTPUT-06",
+      "behavior": "Overlapping large redraws preserve continuous motion and settle at the exact requested row",
+      "targets": ["scroll-motion-1x", "scroll-motion-2x"],
+      "tests": ["/motion/redraw/burst-tail", "/motion/redraw/burst-screen"]
+    },
+    {
+      "id": "OUTPUT-07",
+      "behavior": "A running command moves with a background result while an equally tall fixed panel stays anchored",
+      "targets": ["terminal-smooth-scroll"],
+      "tests": ["/smooth-scroll/codex/background-result", "/smooth-scroll/codex/fixed-panel"]
+    },
+    {
+      "id": "OUTPUT-08",
+      "behavior": "When a command rewraps on completion, result rows appear in order and move with history above the fixed status line",
+      "targets": ["scroll-motion-1x", "scroll-motion-2x"],
+      "tests": ["/motion/redraw/reflow", "/motion/redraw/reflow-scroll", "/motion/redraw/reflow-insert", "/motion/redraw/same-wrap"]
+    },
+    {
+      "id": "VIEWER-01",
+      "behavior": "Full-pane repaints stay cohesive at speed and lag boundaries and while scrolling in either direction",
+      "targets": ["scroll-motion-1x", "scroll-motion-2x"],
+      "tests": ["/motion/pi-opsec-viewer/60Hz-lag20", "/motion/pi-opsec-viewer/120Hz-lag20", "/motion/pi-opsec-viewer/180Hz-lag20", "/motion/pi-opsec-viewer/180Hz-lag1", "/motion/pi-opsec-viewer/60Hz-lag32", "/motion/stream/lag-one", "/motion/stream/lag-five", "/motion/stream/lag-pairs", "/motion/viewer-wheel/up", "/motion/viewer-wheel/down"]
+    },
+    {
+      "id": "INPUT-01",
+      "behavior": "Precision input settles with or without a stop event. Fractional and complete notches conserve distance. Steady input stays within rendering, latency and pacing budgets.",
+      "targets": ["scroll-motion-1x", "scroll-motion-2x"],
+      "tests": ["/motion/gesture/min", "/motion/gesture/implicit-stop", "/motion/gesture/max", "/motion/wheel/5-tenths", "/motion/wheel/25-tenths", "/motion/wheel/100-tenths", "/motion/wheel/120-tenths", "/motion/wheel/steady"]
+    },
+    {
+      "id": "INPUT-02",
+      "behavior": "A held selection follows the pointer and preserves its anchor during animation, edge jitter and release",
+      "targets": ["test-live-scroll-gtk3"],
+      "tests": ["/live-scroll/drag/edge-up", "/live-scroll/drag/edge-down", "/live-scroll/drag/box-up", "/live-scroll/drag/box-down", "/live-scroll/drag/history", "/live-scroll/drag/release"]
+    },
+    {
+      "id": "INPUT-03",
+      "behavior": "Current and legacy tmux drag handoffs, edge panning over blank cells, rectangles and retreat",
+      "targets": ["terminal-mouse"],
+      "tests": ["/mouse/tmux-edge-drag-autoscroll", "/mouse/tmux-box-bottom-edge-drag-autoscroll", "/mouse/tmux-drag-scroll-legacy-server", "/mouse/native-edge-drag-autoscroll"]
+    },
+    {
+      "id": "INPUT-04",
+      "behavior": "Reverse wheel direction, resize while dragging and release during sustained PTY output without shifting the anchor",
+      "targets": ["terminal-stream-selection"],
+      "tests": ["test_animated_direction_changes_during_stream"]
+    },
+    {
+      "id": "TMUX-01",
+      "behavior": "Paired Wayland wheel events, in-flight direction changes and fragmented repaints preserve the intended travel",
+      "targets": ["terminal-smooth-scroll"],
+      "tests": ["/smooth-scroll/tmux/wheel-pairs", "/smooth-scroll/tmux/manual-up", "/smooth-scroll/tmux/manual-down", "/smooth-scroll/tmux/split-wheel"]
+    }
+  ]
+}

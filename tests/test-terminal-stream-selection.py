@@ -24,6 +24,7 @@ CASES = (
     "test_idle_drag_and_autoscroll_control",
     "test_streaming_drag_stays_selected",
     "test_streaming_wheel_stays_selected",
+    "test_animated_direction_changes_during_stream",
     "test_streaming_drag_above_viewport_stays_selected",
     "test_active_selection_is_invalidated_when_its_text_changes",
     "test_released_selection_is_invalidated_only_when_its_text_changes",
@@ -44,15 +45,18 @@ def run_private_display():
     cases = sys.argv[1:] or [f"StreamSelection.{name}" for name in CASES]
     failed = False
     for case in cases:
+        animated = case.endswith("test_animated_direction_changes_during_stream")
+        setting = "1" if animated else "0"
+        environment.update(VTE_SMOOTH_SCROLL=setting, VTE_SMOOTH_SCROLL_WHEEL=setting)
         process = subprocess.Popen(
             ["xvfb-run", "-a", "-s", "-screen 0 1200x900x24 -nolisten tcp",
              sys.executable, str(Path(__file__).resolve()), "--private-display", case],
             env=environment, start_new_session=True,
         )
         try:
-            failed |= process.wait(timeout=5) != 0
+            failed |= process.wait(timeout=9 if animated else 5) != 0
         except subprocess.TimeoutExpired:
-            print(f"{case}: owned GUI case exceeded five seconds", file=sys.stderr)
+            print(f"{case}: owned GUI case exceeded its deadline", file=sys.stderr)
             # Include the owned X server and GTK child, not only xvfb-run.
             os.killpg(process.pid, signal.SIGTERM)
             try:
@@ -131,8 +135,9 @@ class StreamSelection(unittest.TestCase):
         self.pty = Vte.Pty.new_foreign_sync(self.master, None)
         self.terminal.set_pty(self.pty)
         self.terminal.reset(True, True)
-        self.write("".join(f"SYNTHETIC ROW {row:04d} abcdefghijklmnopqrstuvwxyz\r\n"
-                           for row in range(600)))
+        self.history = "".join(f"SYNTHETIC ROW {row:04d} abcdefghijklmnopqrstuvwxyz\n"
+                               for row in range(600))
+        self.write(self.history.replace("\n", "\r\n"))
         # VTE's absolute ring coordinates can begin at zero or one after its
         # initial allocation; all 600 newline-terminated rows must be present.
         deadline = time.monotonic() + 1
@@ -216,9 +221,19 @@ class StreamSelection(unittest.TestCase):
         writes_before = self.writes
         changes_before = self.content_changes
         if action == "wheel":
+            before = self.adjustment.get_value()
+            original = self.terminal.get_text_selected(Vte.Format.TEXT)
             self.pointer("click", "--repeat", 3, "--delay", 25, 4)
-            self.pump(.12)
-            self.assertEqual(self.selection(), initial, "wheel scrolling altered the selected text")
+            self.pump(.25)
+            # With button 1 held the anchor stays fixed while the pointer
+            # selects each new row that scrolls beneath it. The fixture has
+            # fixed-width lines, so check the exact text at both ends.
+            rows = round(before - self.adjustment.get_value())
+            self.assertGreater(rows, 0)
+            start = self.history.index(original)
+            width = self.history.index("\n") + 1
+            expected = self.history[start - rows * width:start + len(original)]
+            self.assertEqual(self.terminal.get_text_selected(Vte.Format.TEXT), expected)
         elif action == "autoscroll":
             before = self.adjustment.get_value()
             self.pointer("mousemove", "--window", self.xid, *self.xy(0, -1))
@@ -249,6 +264,39 @@ class StreamSelection(unittest.TestCase):
     def test_streaming_wheel_stays_selected(self):
         self.exercise("wheel", shift=True)
 
+    def test_animated_direction_changes_during_stream(self):
+        self.start_stream()
+        self.drag()
+        anchor = self.terminal.get_text_selected(Vte.Format.TEXT).splitlines()[-1]
+        start = self.adjustment.get_value()
+        changes = self.content_changes
+        positions = []
+        self.adjustment.connect("value-changed", lambda a: positions.append(a.get_value()))
+        for button in (4, 4, 4, 4, 4, 5, 5, 5):
+            self.pointer("mousedown", button, "mouseup", button)
+            self.pump(.055)
+            self.assertTrue(self.terminal.get_has_selection())
+            self.assertEqual(self.terminal.get_text_selected(Vte.Format.TEXT).splitlines()[-1], anchor)
+        self.pump(.3)
+        self.assertTrue(any(abs(v - round(v)) > .01 for v in positions), "no fractional frames")
+        self.assertLess(min(positions), self.adjustment.get_value())
+        self.assertEqual(start - self.adjustment.get_value(), 4)
+        # A resize deliberately cancels remaining wheel travel. Reflow must
+        # still preserve the logical anchor on subsequent motion.
+        self.pointer("mousedown", 4, "mouseup", 4)
+        self.pump(.055)
+        self.window.resize(104 * self.cw + self.padding.left + self.padding.right,
+                           30 * self.ch + self.padding.top + self.padding.bottom)
+        self.pump(.12)
+        self.assertEqual(self.terminal.get_column_count(), 104)
+        self.pointer("mousedown", 5, "mouseup", 5)
+        self.pump(.3)
+        self.assertEqual(self.terminal.get_text_selected(Vte.Format.TEXT).splitlines()[-1], anchor)
+        self.assertGreater(self.content_changes, changes + 4)
+        selected = self.selection()
+        self.finish_stream()
+        self.assertEqual(self.selection(), selected)
+
     def test_streaming_drag_above_viewport_stays_selected(self):
         self.exercise("autoscroll", shift=True)
 
@@ -257,6 +305,9 @@ class StreamSelection(unittest.TestCase):
         self.pointer("mouseup", 1)
         self.pump(.05)
         original = self.selection()
+        self.pointer("click", 4)
+        self.pump(.25)
+        self.assertEqual(self.selection(), original, "wheel scrolling altered a released selection")
         self.write("\x1b[30;1H\x1b[2KUNRELATED OUTPUT")
         self.assertEqual(self.selection(), original)
         self.write("\x1b[15;1H\x1b[2KSELECTED TEXT WAS REPLACED")

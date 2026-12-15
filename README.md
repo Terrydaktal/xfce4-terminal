@@ -284,6 +284,28 @@ disposable sessions and require the appropriate Xvfb or KWin test tools.
 The [fork base](FORK-BASE) records where the fork history starts; the Git log
 has the individual changes and their regression tests.
 
+### Verify scrolling against both renderers
+
+[The combined runner](tests/verify-scrolling.py) takes a configured SilkVTE
+build with GTK3 and tests enabled and a configured private Xfce Terminal build.
+It compiles both, runs both complete Meson suites and repeats the renderer
+checks using the exact private library from the terminal build. Release builds
+keep GLib assertions enabled in the test programs.
+
+Use a machine with Xvfb, xdotool, D-Bus, KWin Wayland, Fish, the shared
+application launcher and the current tmux fork on PATH. Supply the older tmux
+build for compatibility coverage. With sibling checkouts, run
+
+```sh
+TEST_TMUX_LEGACY=/path/to/older/tmux python3 tests/verify-scrolling.py ../vte/build build
+```
+
+The runner creates temporary home and XDG directories and private displays.
+It fails for missing [required cases](tests/scroll-contracts.json), skipped
+protocol checks or a private library mismatch. Each build writes Meson results
+to `meson-logs/testlog.json`. The final private-library runs print their results
+to the terminal. A full run takes several minutes.
+
 Related source lives in [the terminal](terminal/), [the lifecycle
 helpers](terminal/update/), [the Meson subprojects](subprojects/), and [the
 versioning scripts](scripts/). The [archived KWin scale
