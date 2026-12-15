@@ -3760,6 +3760,16 @@ terminal_widget_key_press_event (GtkWidget *widget,
   gboolean scroll_on_keystroke;
   gboolean shortcuts_no_menukey;
 
+  /* VTE otherwise sends ETX for both chords. A restored Fish process may
+   * own the foreground group even though tmux is receiving the keystrokes. */
+  if (gdk_keyval_to_lower (event->keyval) == GDK_KEY_c
+      && (event->state & mask) == (GDK_CONTROL_MASK | GDK_SHIFT_MASK)
+      && terminal_widget_tmux_client_for_pty (vte_terminal_get_pty (VTE_TERMINAL (widget))) > 0)
+    {
+      vte_terminal_feed_child (VTE_TERMINAL (widget), "\033[99;6u", -1);
+      return TRUE;
+    }
+
   if (event->keyval == GDK_KEY_BackSpace
       && (event->state & mask) == GDK_CONTROL_MASK)
     {

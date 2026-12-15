@@ -308,7 +308,8 @@ tmux_keys (Fixture *fixture, gconstpointer data)
   g_assert_cmpint (symlink (self, ai), ==, 0);
   g_assert_cmpint (symlink (self, other), ==, 0);
   config_text = g_strdup_printf ("source-file '%s/contrib/tmux-modified-enter.conf'\n"
-                                 "set -s exit-unattached on\nset -s extended-keys off\n",
+                                 "set -s exit-unattached on\nset -s extended-keys off\n"
+                                 "bind -n C-S-c send-keys -l SHIFTED\n",
                                  TEST_SOURCE_DIR);
   g_assert_true (g_file_set_contents (config, config_text, -1, NULL));
   gchar *start[] = { tmux, "-S", socket, "-f", config, "new-session", "-s", "keys", "-n", "ai",
@@ -331,6 +332,8 @@ tmux_keys (Fixture *fixture, gconstpointer data)
   tmux_command (previous);
   key_event (fixture, GDK_KEY_Return, GDK_SHIFT_MASK);
   check_recording (ai_output, "\r\n\n\n\n\n\n");
+  key_event (fixture, GDK_KEY_C, GDK_CONTROL_MASK | GDK_SHIFT_MASK);
+  check_recording (ai_output, "\r\n\n\n\n\n\nSHIFTED");
   gchar *stop[] = { tmux, "-S", socket, "kill-server", NULL };
   tmux_command (stop);
   stop_child (child);
