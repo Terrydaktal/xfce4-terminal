@@ -1184,6 +1184,20 @@ terminal_app_open_window (TerminalApp *app,
       terminal_screen_force_resize_window (terminal_window_get_active (TERMINAL_WINDOW (window)),
                                            GTK_WINDOW (window), width, height);
 
+      /* A manually resized window need not end on a cell boundary. Give
+       * the staged window its original client size before mapping it:
+       * Wayland may defer a compositor resize while it is minimized. */
+      if (!reuse_window && g_getenv ("XFCE4_TERMINAL_UPDATE_SERVICE") != NULL)
+        {
+          const gchar *size = g_getenv ("XFCE4_TERMINAL_UPDATE_CLIENT_SIZE");
+          guint pixels_w, pixels_h;
+          if (size != NULL
+              && parse_geometry (size, NULL, NULL, &pixels_w, &pixels_h) == (WidthValue | HeightValue)
+              && pixels_w > 0 && pixels_w <= G_MAXINT && pixels_h > 0 && pixels_h <= G_MAXINT)
+            gtk_window_set_default_size (GTK_WINDOW (window), pixels_w, pixels_h);
+          g_unsetenv ("XFCE4_TERMINAL_UPDATE_CLIENT_SIZE");
+        }
+
       if (reuse_window)
         gtk_window_present (GTK_WINDOW (window));
       else

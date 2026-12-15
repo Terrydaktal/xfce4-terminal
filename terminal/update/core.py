@@ -76,6 +76,17 @@ def placement_matches(saved, actual, minimized):
         raise UpdateError("Replacement minimization state differs")
 
 
+def update_client_size(window):
+    # KWin's frame includes decorations. GTK needs the drawable size in
+    # logical pixels, including any space left over after the last cell.
+    client = window.get("client")
+    if not client or window["maximized"] or window["fullscreen"]:
+        return None
+    width, height = client["width"], client["height"]
+    if width > 0 and height > 0:
+        return f"{width}x{height}"
+
+
 def terminal_arguments(tabs, gate_commands, columns=0, rows=0):
     arguments = ["--disable-server", "--minimize"]
     if columns > 0 and rows > 0:
@@ -184,6 +195,7 @@ def gate(path, arguments, title=None, environment=None, executable=None):
         os.write(1, sequence)
     child_environment = os.environ.copy()
     child_environment.pop("XFCE4_TERMINAL_UPDATE_SERVICE", None)
+    child_environment.pop("XFCE4_TERMINAL_UPDATE_CLIENT_SIZE", None)
     for key, value in overrides.items():
         if value is None: child_environment.pop(key, None)
         else: child_environment[key] = value
@@ -293,8 +305,10 @@ class Replacement:
         except OSError:
             pass
         environment = os.environ.copy()
-        for key in ("XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"):
+        for key in ("XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID", "XFCE4_TERMINAL_UPDATE_CLIENT_SIZE"):
             environment.pop(key, None)
+        if size := update_client_size(self.snapshot["window"]):
+            environment["XFCE4_TERMINAL_UPDATE_CLIENT_SIZE"] = size
         environment.update(XFCE4_TERMINAL_LAUNCH_PATH=self.request["launch_path"],
             XFCE4_TERMINAL_LAUNCH_KIND=self.request["launch_kind"], XFCE4_TERMINAL_UPDATE_SERVICE=self.request["service"])
         with open(Path(self.directory.name) / "replacement.log", "wb") as log:

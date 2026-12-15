@@ -19,7 +19,7 @@
         var mode = typeof window.maximizeMode === "number" ? window.maximizeMode :
             ((window.maximizedVertically ? 1 : 0) | (window.maximizedHorizontally ? 2 : 0));
         return {id: String(window.internalId), pid: window.pid, title: String(window.caption),
-            geometry: rect(window.frameGeometry), output: output(window.output),
+            geometry: rect(window.frameGeometry), client: rect(window.clientGeometry), output: output(window.output),
             normal: rect(window.fullScreen ? window.fullscreenGeometryRestore : window.maximizeGeometryRestore),
             maximized: mode, fullscreen: !!window.fullScreen, minimized: !!window.minimized,
             active: !!window.active, desktops: ids(window.desktops), activities: window.activities || [],

@@ -152,6 +152,15 @@ class LayoutTests(unittest.TestCase):
             with self.assertRaisesRegex(processes.UpdateError, "did not load the selected private VTE"):
                 job.verify_replacement_build()
 
+    def test_update_keeps_the_partial_cell_area_without_the_titlebar(self):
+        saved = window()
+        self.assertIsNone(core.update_client_size(saved))
+        saved.update(geometry=dict(x=22, y=76, width=798, height=996),
+                     client=dict(x=22, y=104, width=798, height=968))
+        self.assertEqual(core.update_client_size(saved), "798x968")
+        for state in ("maximized", "fullscreen"):
+            self.assertIsNone(core.update_client_size(dict(saved, **{state: True})))
+
     def test_offscreen_edges_and_oversized_rectangles_remain_exact(self):
         for x, y, width, height in [(-5, 80, 400, 300), (100, -5, 400, 300),
                                      (5000, 2000, 719, 614), (-30, -40, 6000, 2400)]:
@@ -256,7 +265,8 @@ class GateTests(unittest.TestCase):
             tabs = [dict(argv=[sys.executable, "-c", "import json,os; print(json.dumps(dict(os.environ)))"],
                          environment=dict(NO_COLOR=None, COLORTERM="truecolor", LC_CTYPE="C.UTF-8"))]
             gates = core.StartupGates(directory, tabs)
-            environment = dict(os.environ, NO_COLOR="1", COLORTERM="wrong", XFCE4_TERMINAL_UPDATE_SERVICE="test")
+            environment = dict(os.environ, NO_COLOR="1", COLORTERM="wrong", XFCE4_TERMINAL_UPDATE_SERVICE="test",
+                               XFCE4_TERMINAL_UPDATE_CLIENT_SIZE="798x968")
             child = subprocess.Popen(gates.commands(tabs, str(SOURCE / "terminal-update-helper.py"))[0],
                                      env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             try:
@@ -267,6 +277,7 @@ class GateTests(unittest.TestCase):
                 actual = json.loads(output)
                 self.assertNotIn("NO_COLOR", actual)
                 self.assertNotIn("XFCE4_TERMINAL_UPDATE_SERVICE", actual)
+                self.assertNotIn("XFCE4_TERMINAL_UPDATE_CLIENT_SIZE", actual)
                 self.assertEqual(actual["COLORTERM"], "truecolor")
                 self.assertEqual(actual["LC_CTYPE"], "C.UTF-8")
             finally:
