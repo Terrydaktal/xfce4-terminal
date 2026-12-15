@@ -214,8 +214,9 @@ def run_session(binary):
             with open(root / "original.log", "wb") as terminal_log:
                 arguments = [str(old), "--disable-server", "--working-directory", str(root), "--command", command]
                 if multiple_tabs:
-                    (root / "second-tab").mkdir()
-                    arguments.extend(["--tab", "--working-directory", str(root / "second-tab"),
+                    second_tab = root / ("literal-%D 'quoted'" if title_mode else "second-tab")
+                    second_tab.mkdir()
+                    arguments.extend(["--tab", "--working-directory", str(second_tab),
                                       "--active-tab", "--command", title_commands[1] if title_mode else command])
                 original = subprocess.Popen(arguments, env=environment, stdout=terminal_log, stderr=terminal_log)
             owner = wait_for(lambda: backend.terminal_owner(original.pid))
@@ -410,15 +411,19 @@ def run_session(binary):
             if multiple_tabs:
                 assert not (root / "confirmed").exists(), "Terminal update showed a confirmation dialog"
                 assert [row["active"] for row in replacement_records] == [False, True]
-                assert [os.path.realpath(row["working_directory"]) for row in replacement_records] == [str(root), str(root / "second-tab")]
+                assert [os.path.realpath(row["working_directory"]) for row in replacement_records] == [str(root), str(second_tab)]
             if title_mode:
                 expected_title = saved["title"].replace("\u0336", "")
                 assert titles[1] in expected_title
+                # The lifecycle launcher derives htop and nvtop titles from
+                # their actual working directories, including literal %D.
+                restored = [f"htop {root}", f"nvtop {second_tab}"]
+                expected_title = expected_title.replace(titles[1], restored[1])
                 def titles_restored():
                     records = backend.records(backend.terminal_owner(replacement))
                     # exec and process verification can precede VTE consuming
                     # the gate's OSC output on the GTK main loop.
-                    if ([row.get("terminal_title") for row in records] != titles
+                    if ([row.get("terminal_title") for row in records] != restored
                             or records[1]["window_title"] != expected_title):
                         raise RuntimeError("Waiting for restored OSC titles: " + json.dumps(records))
                     return records
@@ -433,8 +438,8 @@ def run_session(binary):
                     records = backend.records(backend.terminal_owner(replacement))
                     if records[1].get("terminal_title") != "application changed its title":
                         raise RuntimeError("Waiting for the application's new title")
-                    assert records[0]["terminal_title"] == titles[0]
-                    assert records[1]["window_title"] == expected_title.replace(titles[1], "application changed its title")
+                    assert records[0]["terminal_title"] == restored[0]
+                    assert records[1]["window_title"] == expected_title.replace(restored[1], "application changed its title")
                     return records
                 wait_for(title_changed)
             if codex_mode:
