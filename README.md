@@ -236,6 +236,8 @@ In a Git checkout, Meson follows an existing GTK3 SilkVTE build in
 `../vte/build` or `../silkvte/build` (in that order). Source archives and
 checkouts without a local build use a checksummed
 [private SilkVTE source archive](subprojects/vte.wrap).
+The pinned revision includes the scrolling and selection fixes directly.
+Neither build replaces the system VTE library.
 
 To try the build locally, run
 
