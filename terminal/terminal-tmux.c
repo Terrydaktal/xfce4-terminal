@@ -297,7 +297,8 @@ terminal_tmux_copy_selection (pid_t client_pid)
     return FALSE;
   executable = g_strdup_printf ("/proc/%d/exe", (gint) client_pid);
   output = query_clients (executable, socket,
-                          "#{client_pid} #{pane_id} #{client_name} #{pane_mode} #{selection_present}");
+                          "#{client_pid} #{pane_id} #{client_name} #{pane_mode} #{selection_present} "
+                          "#{?#{E:@codex-desktop-copy},1,0}");
   if (output == NULL)
     {
       /* Unknown selection ownership is not permission to interrupt the pane. */
@@ -310,14 +311,21 @@ terminal_tmux_copy_selection (pid_t client_pid)
       for (guint i = 0; lines[i] != NULL; i++)
         {
           long client;
-          guint selected;
+          guint selected, copy_only;
           gchar pane[32], target[4096], mode[32], extra;
           gchar *result;
 
-          if (sscanf (lines[i], "%ld %31s %4095s %31s %u %c",
-                      &client, pane, target, mode, &selected, &extra) != 5
-              || client != client_pid || strcmp (mode, "copy-mode") != 0 || selected != 1)
+          if (sscanf (lines[i], "%ld %31s %4095s %31s %u %u %c",
+                      &client, pane, target, mode, &selected, &copy_only, &extra) != 6
+              || client != client_pid || strcmp (mode, "copy-mode") != 0)
             continue;
+          if (selected != 1)
+            {
+              /* Forwarding even a no-op key can leave history before tmux
+               * looks up the copy-mode binding when scroll-on-input is on. */
+              handled = copy_only == 1;
+              break;
+            }
           const gchar *argv[] = { executable, "-N", "-S", socket, "send-keys",
                                   "-c", target, "-t", pane, "-X", "copy-pipe-no-clear", NULL };
           result = query_command (argv);

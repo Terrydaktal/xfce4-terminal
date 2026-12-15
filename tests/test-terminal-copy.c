@@ -555,7 +555,8 @@ copy_through_tmux (Fixture *fixture, gconstpointer data)
 {
   gboolean selection = GPOINTER_TO_INT (data) == 1;
   gboolean stalled = GPOINTER_TO_INT (data) == 3;
-  gboolean history = GPOINTER_TO_INT (data) < 2;
+  gboolean copy_only = GPOINTER_TO_INT (data) == 4;
+  gboolean history = GPOINTER_TO_INT (data) < 2 || copy_only;
   gchar *binary = g_find_program_in_path ("tmux");
   gchar *directory, *socket, *config, *recording, *copied, *contents, *before, *after;
   const gchar *state[] = { "display-message", "-p", "-t", "=copy-test:.",
@@ -624,6 +625,11 @@ copy_through_tmux (Fixture *fixture, gconstpointer data)
       g_free (contents);
     }
   g_assert_true (g_file_test (recording, G_FILE_TEST_EXISTS));
+  if (copy_only)
+    {
+      const gchar *enable[] = { "set-option", "-g", "@codex-desktop-copy", "1", NULL };
+      g_free (tmux_command (binary, socket, enable));
+    }
   if (history)
     g_free (tmux_command (binary, socket, selection ? select : browse));
   settle ();
@@ -652,6 +658,17 @@ copy_through_tmux (Fixture *fixture, gconstpointer data)
       goto cleanup;
     }
   press_copy (fixture);
+  if (copy_only)
+    {
+      settle ();
+      g_assert_true (g_file_get_contents (recording, &contents, &length, NULL));
+      g_assert_cmpuint (length, ==, 0);
+      g_free (contents);
+      after = tmux_command (binary, socket, state);
+      g_assert_cmpstr (before, ==, "1|5|0\n");
+      g_assert_cmpstr (before, ==, after);
+      goto cleanup;
+    }
   deadline = g_get_monotonic_time () + 3 * G_USEC_PER_SEC;
   do
     {
@@ -1482,6 +1499,8 @@ main (int argc, char **argv)
   g_test_add ("/terminal/copy/tmux-application-selection", Fixture, GINT_TO_POINTER (2),
               setup_window, copy_through_tmux, teardown);
   g_test_add ("/terminal/copy/tmux-history-without-selection", Fixture, NULL,
+              setup_window, copy_through_tmux, teardown);
+  g_test_add ("/terminal/copy/tmux-codex-empty-copy-keeps-history", Fixture, GINT_TO_POINTER (4),
               setup_window, copy_through_tmux, teardown);
   g_test_add ("/terminal/copy/tmux-query-timeout-does-not-interrupt", Fixture, GINT_TO_POINTER (3),
               setup_window, copy_through_tmux, teardown);

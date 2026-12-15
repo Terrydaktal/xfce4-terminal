@@ -1165,7 +1165,8 @@ terminal_widget_foreground_process_is_codex (TerminalWidget *widget)
 }
 
 static pid_t
-terminal_widget_find_group_tmux (pid_t parent, pid_t group, guint depth, guint *budget)
+terminal_widget_find_group_child (pid_t parent, pid_t group, guint depth, guint *budget,
+                                  gboolean (*matches) (pid_t))
 {
   g_autofree gchar *path = g_strdup_printf ("/proc/%d/task/%d/children", (gint) parent, (gint) parent);
   g_autofree gchar *children = NULL;
@@ -1183,9 +1184,9 @@ terminal_widget_find_group_tmux (pid_t parent, pid_t group, guint depth, guint *
       pid_t child = (pid_t) value;
       if (getpgid (child) != group)
         continue;
-      if (terminal_widget_process_is_tmux (child))
+      if (matches (child))
         return child;
-      pid_t found = terminal_widget_find_group_tmux (child, group, depth - 1, budget);
+      pid_t found = terminal_widget_find_group_child (child, group, depth - 1, budget, matches);
       if (found > 0)
         return found;
     }
@@ -1193,7 +1194,7 @@ terminal_widget_find_group_tmux (pid_t parent, pid_t group, guint depth, guint *
 }
 
 static pid_t
-terminal_widget_tmux_client_for_pty (VtePty *pty)
+terminal_widget_foreground_match (VtePty *pty, gboolean (*matches) (pid_t))
 {
   int fd = pty != NULL ? vte_pty_get_fd (pty) : -1;
   pid_t group = fd >= 0 ? tcgetpgrp (fd) : -1;
@@ -1201,13 +1202,19 @@ terminal_widget_tmux_client_for_pty (VtePty *pty)
 
   if (group <= 0)
     return -1;
-  if (terminal_widget_process_is_tmux (group))
+  if (matches (group))
     return group;
 
-  /* A non-interactive restore shell can retain the foreground group while
-   * tmux is attached as its child. Avoid a system-wide scan on mouse events. */
-  pid_t client = terminal_widget_find_group_tmux (group, group, 4, &budget);
-  return client > 0 && tcgetpgrp (fd) == group && getpgid (client) == group ? client : -1;
+  /* A non-interactive shell may retain the foreground group while the
+   * application runs as a child. Avoid a system-wide scan on input. */
+  pid_t child = terminal_widget_find_group_child (group, group, 4, &budget, matches);
+  return child > 0 && tcgetpgrp (fd) == group && getpgid (child) == group ? child : -1;
+}
+
+static pid_t
+terminal_widget_tmux_client_for_pty (VtePty *pty)
+{
+  return terminal_widget_foreground_match (pty, terminal_widget_process_is_tmux);
 }
 
 static gboolean
@@ -3753,12 +3760,32 @@ terminal_widget_drag_data_received (GtkWidget *widget,
 
 
 static gboolean
+terminal_widget_is_codex_editor (pid_t pid)
+{
+  return terminal_widget_process_matches_allowlist (pid, "codex");
+}
+
+static gboolean
 terminal_widget_key_press_event (GtkWidget *widget,
                                  GdkEventKey *event)
 {
   const GdkModifierType mask = gtk_accelerator_get_default_mod_mask ();
   gboolean scroll_on_keystroke;
   gboolean shortcuts_no_menukey;
+
+  /* Native Copy has first refusal. Direct Codex also accepts Ctrl+Insert
+   * for its own selections, without interpreting an empty copy as quit.
+   * Attached tmux clients handle the distinction per viewer instead. */
+  if (gdk_keyval_to_lower (event->keyval) == GDK_KEY_c
+      && (event->state & mask) == GDK_CONTROL_MASK)
+    {
+      VtePty *pty = vte_terminal_get_pty (VTE_TERMINAL (widget));
+      if (terminal_widget_foreground_match (pty, terminal_widget_is_codex_editor) > 0)
+        {
+          vte_terminal_feed_child (VTE_TERMINAL (widget), "\033[2;5~", -1);
+          return TRUE;
+        }
+    }
 
   /* VTE otherwise sends ETX for both chords. A restored Fish process may
    * own the foreground group even though tmux is receiving the keystrokes. */

@@ -136,7 +136,13 @@ direct_keys (Fixture *fixture, gconstpointer data)
   child = spawn_foreground (fixture, argv);
   check_recording (output, "");
   send_enter_keys (fixture);
-  check_recording (output, g_strcmp0 (name, "cat") == 0 ? "\r\r\r\033\r\r\n" : "\r\n\n\n\n\n");
+  const gchar *enter = g_strcmp0 (name, "cat") == 0 ? "\r\r\r\033\r\r\n" : "\r\n\n\n\n\n";
+  check_recording (output, enter);
+  key_event (fixture, GDK_KEY_c, GDK_CONTROL_MASK);
+  key_event (fixture, GDK_KEY_C, GDK_CONTROL_MASK | GDK_SHIFT_MASK);
+  const gchar *copy = g_str_has_prefix (name, "codex") ? "\033[2;5~" : "\003";
+  g_autofree gchar *expected = g_strconcat (enter, copy, "\003", NULL);
+  check_recording (output, expected);
   stop_child (child);
   remove_test_directory (directory);
   g_free (output);
@@ -363,6 +369,7 @@ main (int argc, char **argv)
   self = g_file_read_link ("/proc/self/exe", NULL);
   g_assert_nonnull (self);
   g_test_add ("/keys/direct-codex", Fixture, "codex", setup, direct_keys, teardown);
+  g_test_add ("/keys/direct-versioned-codex", Fixture, "codex-dev", setup, direct_keys, teardown);
   g_test_add ("/keys/direct-gemini", Fixture, "gemini", setup, direct_keys, teardown);
   g_test_add ("/keys/direct-agy", Fixture, "agy", setup, direct_keys, teardown);
   g_test_add ("/keys/direct-other", Fixture, "cat", setup, direct_keys, teardown);
