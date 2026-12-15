@@ -3316,21 +3316,35 @@ terminal_widget_motion_notify_event (GtkWidget *widget,
                                      gtk_widget_get_state_flags (widget), &padding);
       glong cell_height = vte_terminal_get_char_height (terminal);
       glong bottom = padding.top + vte_terminal_get_row_count (terminal) * cell_height;
-      gint edge = event->y < padding.top + cell_height ? -1
-        : event->y >= bottom - cell_height ? 1 : 0;
-      /* Selecting horizontally on the first/last line is not an edge-scroll
-       * request. Require movement toward the edge, not ordinary hand jitter. */
-      if ((edge < 0 && event->y >= terminal_widget->selection_press_y - cell_height / 2.0)
-          || (edge > 0 && event->y <= terminal_widget->selection_press_y + cell_height / 2.0))
-        edge = 0;
+      /* Start on the outer row after deliberate vertical motion. Once
+       * active, allow half a row of hand movement across its inner edge. */
+      gint edge = terminal_widget->selection_edge_direction;
+      glong margin = cell_height + cell_height / 2;
+      if (edge == 0 || (edge < 0 ? event->y >= padding.top + margin : event->y < bottom - margin))
+        {
+          gdouble dy = event->y - terminal_widget->selection_press_y;
+          edge = event->y < padding.top + cell_height && dy < -cell_height / 2.0 ? -1
+            : event->y >= bottom - cell_height && dy > cell_height / 2.0 ? 1 : 0;
+        }
       if (edge != 0 && vte_terminal_get_selection_drag_bounds (terminal,
           &sx, &sy, &ex, &ey, &rectangle, &beginning, &reverse))
         {
           VtePty *pty = vte_terminal_get_pty (terminal);
           pid_t client = terminal_widget_tmux_client_for_pty (pty);
           if (client > 0)
-            terminal_widget_delegate_tmux_drag (terminal_widget, client,
-                                                sx, sy, ex, ey, rectangle, beginning, reverse);
+            {
+              /* VTE resolves the unused part of a short first line to the
+               * next line for copying. tmux starts its timer only when the
+               * moving end of a drag is on the actual edge. */
+              if (edge < 0 && beginning && !rectangle && sy == 1 && sx == 0)
+                {
+                  sy = 0;
+                  sx = CLAMP ((glong) ((event->x - padding.left) / vte_terminal_get_char_width (terminal)),
+                              0, vte_terminal_get_column_count (terminal) - 1);
+                }
+              terminal_widget_delegate_tmux_drag (terminal_widget, client,
+                                                  sx, sy, ex, ey, rectangle, beginning, reverse);
+            }
           else if (event->y >= padding.top && event->y < bottom)
             edge_scrolling = terminal_widget_start_edge_scroll (terminal_widget, forwarded, edge);
         }

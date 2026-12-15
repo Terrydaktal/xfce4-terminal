@@ -7,6 +7,11 @@
 #define PCRE2_CODE_UNIT_WIDTH 8
 #include <pcre2.h>
 
+#ifdef HAVE_PRIVATE_VTE_SMOOTH_SCROLLING
+extern void vte_terminal_set_xfce_smooth_scroll_wheel (VteTerminal *, gboolean, double, guint, guint);
+extern void vte_terminal_set_xfce_smooth_scroll_output (VteTerminal *, gboolean, guint, guint, guint);
+#endif
+
 static gchar *self;
 
 static gchar *
@@ -406,13 +411,22 @@ native_edge_autoscroll (Fixture *fixture, gconstpointer data)
     settle ();
   g_assert_cmpfloat ((gtk_adjustment_get_value (adjustment) - first) * direction, >, 0);
   g_assert_true (vte_terminal_get_has_selection (fixture->terminal));
-  mouse_event_at (fixture, GDK_MOTION_NOTIFY, 1, GDK_BUTTON1_MASK, 3.1, 3.5);
+  /* Cross into the adjacent row. The outer half keeps panning, the
+   * inner half stops it, including when the column stays the same. */
+  gdouble near = edge_row - direction * 0.7;
+  gdouble retreat = edge_row - direction * 1.3;
+  mouse_event_at (fixture, GDK_MOTION_NOTIFY, 1, GDK_BUTTON1_MASK, 5.1, near);
+  gdouble held = gtk_adjustment_get_value (adjustment);
+  for (guint i = 0; i < 3; i++)
+    settle ();
+  g_assert_cmpfloat ((gtk_adjustment_get_value (adjustment) - held) * direction, >, 0);
+  mouse_event_at (fixture, GDK_MOTION_NOTIFY, 1, GDK_BUTTON1_MASK, 5.1, retreat);
   settle ();
   gdouble inside = gtk_adjustment_get_value (adjustment);
   for (guint i = 0; i < 3; i++)
     settle ();
   g_assert_cmpfloat (gtk_adjustment_get_value (adjustment), ==, inside);
-  mouse_event_at (fixture, GDK_BUTTON_RELEASE, 1, GDK_BUTTON1_MASK, 3.1, 3.5);
+  mouse_event_at (fixture, GDK_BUTTON_RELEASE, 1, GDK_BUTTON1_MASK, 5.1, retreat);
   settle ();
   gdouble released = gtk_adjustment_get_value (adjustment);
   for (guint i = 0; i < 3; i++)
@@ -625,8 +639,14 @@ selection_through_tmux (Fixture *fixture, gconstpointer data)
       g_autofree gchar *initial = selection_tmux_run (binary, socket, offset);
       glong initial_offset = g_ascii_strtoll (initial, NULL, 10);
       gdouble edge_row = down ? vte_terminal_get_row_count (fixture->terminal) - 0.5 : 0.5;
+#ifdef HAVE_PRIVATE_VTE_SMOOTH_SCROLLING
+      vte_terminal_set_xfce_smooth_scroll_wheel (fixture->terminal, TRUE, 9.0, 155, 80);
+      vte_terminal_set_xfce_smooth_scroll_output (fixture->terminal, TRUE, 70, 70, 20);
+#endif
+      /* Start over the empty space after the short first line. */
       mouse_event_at (fixture, GDK_BUTTON_PRESS, 1, modifiers, 6.1, 2.5);
-      mouse_event_at (fixture, GDK_MOTION_NOTIFY, 1, modifiers | GDK_BUTTON1_MASK, 3.1, edge_row);
+      mouse_event_at (fixture, GDK_MOTION_NOTIFY, 1, modifiers | GDK_BUTTON1_MASK,
+                      mode == 5 ? 42.1 : 3.1, edge_row);
       deadline = g_get_monotonic_time () + 3 * G_USEC_PER_SEC;
       glong first = 0;
       do
@@ -642,14 +662,31 @@ selection_through_tmux (Fixture *fixture, gconstpointer data)
       const gchar *anchor[] = { "display-message", "-p", down
         ? "#{selection_start_x}:#{selection_start_y}" : "#{selection_end_x}:#{selection_end_y}", NULL };
       g_autofree gchar *fixed = selection_tmux_run (binary, socket, anchor);
-      mouse_event_at (fixture, GDK_MOTION_NOTIFY, 1, modifiers | GDK_BUTTON1_MASK, 8.1, 4.5);
+      gdouble retreat = 4.5;
+#ifdef HAVE_PRIVATE_VTE_SMOOTH_SCROLLING
+      /* Sideways motion used to cancel tmux's repeat timer. Also test
+       * an inward wobble followed by retreat within the same cell. */
+      for (guint i = 0; i < 2; i++)
+        {
+          gdouble y = edge_row + (down ? -0.7 : 0.7) * i;
+          mouse_event_at (fixture, GDK_MOTION_NOTIFY, 1, modifiers | GDK_BUTTON1_MASK, 8.1, y);
+          g_autofree gchar *before = selection_tmux_run (binary, socket, offset);
+          for (guint j = 0; j < 3; j++)
+            settle ();
+          g_autofree gchar *after = selection_tmux_run (binary, socket, offset);
+          glong delta = g_ascii_strtoll (after, NULL, 10) - g_ascii_strtoll (before, NULL, 10);
+          g_assert_cmpint (down ? -delta : delta, >=, 2);
+        }
+      retreat = edge_row + (down ? -1.3 : 1.3);
+#endif
+      mouse_event_at (fixture, GDK_MOTION_NOTIFY, 1, modifiers | GDK_BUTTON1_MASK, 8.1, retreat);
       settle ();
       g_autofree gchar *inside = selection_tmux_run (binary, socket, offset);
       for (guint i = 0; i < 3; i++)
         settle ();
       g_autofree gchar *stopped = selection_tmux_run (binary, socket, offset);
       g_assert_cmpstr (inside, ==, stopped);
-      mouse_event_at (fixture, GDK_BUTTON_RELEASE, 1, modifiers | GDK_BUTTON1_MASK, 8.1, 4.5);
+      mouse_event_at (fixture, GDK_BUTTON_RELEASE, 1, modifiers | GDK_BUTTON1_MASK, 8.1, retreat);
       settle ();
       g_free (state);
       state = selection_tmux_run (binary, socket, active);

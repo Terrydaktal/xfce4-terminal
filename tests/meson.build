@@ -55,7 +55,7 @@ mouse_test = executable(
   dependencies: [glib, gio, gtk, vte, pcre2, libxfce4ui, libxfce4util, xfconf, libutempter],
 )
 
-test('terminal-mouse', mouse_test, timeout: 30)
+test('terminal-mouse', mouse_test, timeout: 60)
 
 if get_option('patched-vte')
   smooth_scroll_test = executable(
