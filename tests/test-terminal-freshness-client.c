@@ -57,6 +57,16 @@ report (GVariant *parameters, const gchar *status, guint64 revision, gboolean wr
   json_object_set_object_member (object, "target", target);
   json_object_set_int_member (object, "schema_version", 1);
   json_object_set_int_member (object, "generation", revision);
+  if (g_str_equal (status, "config"))
+    {
+      json_object_set_boolean_member (object, "fish_config_changed", TRUE);
+      status = "current";
+    }
+  if (g_str_equal (status, "pi-reload"))
+    {
+      json_object_set_boolean_member (object, "pi_reload_required", TRUE);
+      status = "outdated";
+    }
   json_object_set_string_member (object, "status", status);
   json_object_set_int_member (object, "start_time", start);
   json_object_set_int_member (object, "image_dev", dev);
@@ -190,6 +200,20 @@ normal (Fixture *fixture, gconstpointer data)
   g_assert_true (terminal_freshness_client_is_stale (fixture->client));
   send_status (fixture, "current", 3);
   wait_state (fixture, TRUE, FALSE);
+  send_status (fixture, "config", 4);
+  pump (50);
+  g_assert_true (terminal_freshness_client_fish_config_changed (fixture->client));
+  g_assert_false (terminal_freshness_client_is_stale (fixture->client));
+  send_status (fixture, "current", 5);
+  pump (50);
+  g_assert_false (terminal_freshness_client_fish_config_changed (fixture->client));
+  send_status (fixture, "pi-reload", 6);
+  wait_state (fixture, TRUE, TRUE);
+  g_assert_true (terminal_freshness_client_pi_reload_required (fixture->client));
+  send_status (fixture, "outdated", 7);
+  pump (50);
+  g_assert_false (terminal_freshness_client_pi_reload_required (fixture->client));
+  g_assert_true (terminal_freshness_client_is_stale (fixture->client));
 }
 
 static void

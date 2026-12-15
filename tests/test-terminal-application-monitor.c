@@ -395,9 +395,9 @@ title_format (void)
                            "/home/codex - Terminal", "codex.md - Terminal", "Advice about codex - Terminal" };
   for (guint i = 0; i < G_N_ELEMENTS (input); i++)
     {
-      gchar *stale = terminal_application_title_format (input[i], "codex", TRUE);
-      gchar *twice = terminal_application_title_format (stale, "codex", TRUE);
-      gchar *fresh = terminal_application_title_format (stale, "codex", FALSE);
+      gchar *stale = terminal_application_title_format (input[i], "codex", TRUE, FALSE);
+      gchar *twice = terminal_application_title_format (stale, "codex", TRUE, FALSE);
+      gchar *fresh = terminal_application_title_format (stale, "codex", FALSE, FALSE);
       g_assert_cmpstr (twice, ==, stale);
       g_assert_true (g_utf8_validate (stale, -1, NULL));
       if (i < 3)
@@ -412,7 +412,7 @@ title_format (void)
       g_free (twice);
       g_free (fresh);
     }
-  gchar *both = terminal_application_title_format ("codex - T\314\266e\314\266r\314\266m\314\266i\314\266n\314\266a\314\266l\314\266", "codex", TRUE);
+  gchar *both = terminal_application_title_format ("codex - T\314\266e\314\266r\314\266m\314\266i\314\266n\314\266a\314\266l\314\266", "codex", TRUE, FALSE);
   gchar *expected = g_strconcat (struck_codex, " - T\314\266e\314\266r\314\266m\314\266i\314\266n\314\266a\314\266l\314\266", NULL);
   g_assert_cmpstr (both, ==, expected);
   g_free (both);
@@ -425,14 +425,14 @@ title_with_retired_agy (void)
   const gchar *retired = "agy.1795620465912087331.old";
   const gchar *title = "tmux: gboard - agy -c ~/t/gboard - Terminal";
   const gchar *expected = "tmux: gboard - a\314\266g\314\266y\314\266 -c ~/t/gboard - Terminal";
-  g_autofree gchar *stale = terminal_application_title_format (title, retired, TRUE);
-  g_autofree gchar *repeat = terminal_application_title_format (stale, retired, TRUE);
-  g_autofree gchar *fresh = terminal_application_title_format (stale, "agy", FALSE);
-  g_autofree gchar *direct = terminal_application_title_format ("agy -c /tmp/project - Terminal", retired, TRUE);
-  g_autofree gchar *fallback = terminal_application_title_format ("project - Terminal", retired, TRUE);
-  g_autofree gchar *incidental = terminal_application_title_format ("Notes about agy -c ~/project", retired, TRUE);
-  g_autofree gchar *long_option = terminal_application_title_format ("agy -config ~/project", retired, TRUE);
-  g_autofree gchar *unrelated = terminal_application_title_format ("agy.notes.old - Terminal", "agy.notes.old", TRUE);
+  g_autofree gchar *stale = terminal_application_title_format (title, retired, TRUE, FALSE);
+  g_autofree gchar *repeat = terminal_application_title_format (stale, retired, TRUE, FALSE);
+  g_autofree gchar *fresh = terminal_application_title_format (stale, "agy", FALSE, FALSE);
+  g_autofree gchar *direct = terminal_application_title_format ("agy -c /tmp/project - Terminal", retired, TRUE, FALSE);
+  g_autofree gchar *fallback = terminal_application_title_format ("project - Terminal", retired, TRUE, FALSE);
+  g_autofree gchar *incidental = terminal_application_title_format ("Notes about agy -c ~/project", retired, TRUE, FALSE);
+  g_autofree gchar *long_option = terminal_application_title_format ("agy -config ~/project", retired, TRUE, FALSE);
+  g_autofree gchar *unrelated = terminal_application_title_format ("agy.notes.old - Terminal", "agy.notes.old", TRUE, FALSE);
 
   g_assert_cmpstr (stale, ==, expected);
   g_assert_cmpstr (repeat, ==, expected);
@@ -452,12 +452,21 @@ title_with_pi_glyph (void)
   const gchar *direct_stale = "\317\200\314\266 - ~/project";
   const gchar *tmux = "tmux - \317\200 - ~/project";
   const gchar *tmux_stale = "tmux - \317\200\314\266 - ~/project";
-  g_autofree gchar *first = terminal_application_title_format (direct, "pi", TRUE);
-  g_autofree gchar *second = terminal_application_title_format (tmux, "pi", TRUE);
-  g_autofree gchar *repeat = terminal_application_title_format (tmux_stale, "pi", TRUE);
-  g_autofree gchar *fresh = terminal_application_title_format (tmux_stale, "pi", FALSE);
-  g_autofree gchar *ascii = terminal_application_title_format ("pi - ~/project", "pi", TRUE);
-  g_autofree gchar *incidental = terminal_application_title_format ("Math: \317\200 notes", "pi", TRUE);
+  const gchar *tmux_reload = "tmux - \317\200\314\262 - ~/project";
+  g_autofree gchar *reload = terminal_application_title_format (tmux_stale, "pi", FALSE, TRUE);
+  g_autofree gchar *again = terminal_application_title_format (tmux_reload, "pi", FALSE, TRUE);
+  g_autofree gchar *update = terminal_application_title_format (tmux_reload, "pi", TRUE, FALSE);
+  g_autofree gchar *clear = terminal_application_title_format (tmux_reload, "pi", FALSE, FALSE);
+  g_assert_cmpstr (reload, ==, tmux_reload);
+  g_assert_cmpstr (again, ==, tmux_reload);
+  g_assert_cmpstr (update, ==, tmux_stale);
+  g_assert_cmpstr (clear, ==, tmux);
+  g_autofree gchar *first = terminal_application_title_format (direct, "pi", TRUE, FALSE);
+  g_autofree gchar *second = terminal_application_title_format (tmux, "pi", TRUE, FALSE);
+  g_autofree gchar *repeat = terminal_application_title_format (tmux_stale, "pi", TRUE, FALSE);
+  g_autofree gchar *fresh = terminal_application_title_format (tmux_stale, "pi", FALSE, FALSE);
+  g_autofree gchar *ascii = terminal_application_title_format ("pi - ~/project", "pi", TRUE, FALSE);
+  g_autofree gchar *incidental = terminal_application_title_format ("Math: \317\200 notes", "pi", TRUE, FALSE);
 
   g_assert_cmpstr (first, ==, direct_stale);
   g_assert_cmpstr (second, ==, tmux_stale);
@@ -470,6 +479,19 @@ title_with_pi_glyph (void)
 static void
 title_with_directory (void)
 {
+  const gchar *fish = "tmux: work - fish ~/project - Terminal";
+  const gchar *yellow = "tmux: work - f\314\262i\314\262s\314\262h\314\262 ~/project - Terminal";
+  g_autofree gchar *config = terminal_application_title_format (fish, "fish", FALSE, TRUE);
+  g_autofree gchar *repeat = terminal_application_title_format (config, "fish", FALSE, TRUE);
+  g_autofree gchar *clean = terminal_application_title_format (config, "fish", FALSE, FALSE);
+  g_autofree gchar *both = terminal_application_title_format (config, "fish", TRUE, TRUE);
+  g_autofree gchar *other = terminal_application_title_format ("codex ~", "codex", FALSE, TRUE);
+  g_assert_cmpstr (config, ==, yellow);
+  g_assert_cmpstr (repeat, ==, yellow);
+  g_assert_cmpstr (clean, ==, fish);
+  g_assert_cmpstr (both, ==, "tmux: work - f\314\266i\314\266s\314\266h\314\266 ~/project - Terminal");
+  g_assert_cmpstr (other, ==, "codex ~");
+
   const gchar *input[] = { "fish ~", "fish ~ - Terminal", "fish ~/repos/project - Terminal",
                            "fish /tmp/project - Terminal", "fish ~/directory with spaces - Terminal",
                            "notes - fish ~/repos/project - Terminal" };
@@ -482,9 +504,9 @@ title_with_directory (void)
 
   for (guint i = 0; i < G_N_ELEMENTS (input); i++)
     {
-      gchar *stale = terminal_application_title_format (input[i], "fish", TRUE);
-      gchar *twice = terminal_application_title_format (stale, "fish", TRUE);
-      gchar *fresh = terminal_application_title_format (stale, "fish", FALSE);
+      gchar *stale = terminal_application_title_format (input[i], "fish", TRUE, FALSE);
+      gchar *twice = terminal_application_title_format (stale, "fish", TRUE, FALSE);
+      gchar *fresh = terminal_application_title_format (stale, "fish", FALSE, FALSE);
       g_assert_cmpstr (stale, ==, expected[i]);
       g_assert_cmpstr (twice, ==, expected[i]);
       g_assert_cmpstr (fresh, ==, input[i]);

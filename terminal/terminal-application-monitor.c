@@ -590,6 +590,17 @@ terminal_application_monitor_is_stale (TerminalApplicationMonitor *monitor)
   return terminal_freshness_client_is_stale (monitor->freshness);
 }
 
+gboolean
+terminal_application_monitor_reload_required (TerminalApplicationMonitor *monitor)
+{
+  const gchar *label = terminal_application_monitor_get_label (monitor);
+  if (g_strcmp0 (label, "pi") == 0)
+    return terminal_freshness_client_pi_reload_required (monitor->freshness);
+  return g_strcmp0 (label, "fish") == 0
+         && !terminal_application_monitor_is_stale (monitor)
+         && terminal_freshness_client_fish_config_changed (monitor->freshness);
+}
+
 /* Match labels only at the beginning or as an explicit " - label" component,
  * including command-and-directory titles, never incidental words inside prose.
  * Accept a legacy application-owned strike without adding a second combining
@@ -597,8 +608,13 @@ terminal_application_monitor_is_stale (TerminalApplicationMonitor *monitor)
 gchar *
 terminal_application_title_format (const gchar *title,
                                    const gchar *label,
-                                   gboolean stale)
+                                   gboolean stale,
+                                   gboolean reload_required)
 {
+  /* Breeze and Application Launcher render the plain-text low line in yellow.
+   * A replaced executable still takes precedence over a newer config. */
+  const gboolean can_reload = g_strcmp0 (label, "fish") == 0 || g_strcmp0 (label, "pi") == 0;
+  const gunichar mark = stale ? 0x336 : (can_reload && reload_required ? 0x332 : 0);
   GString *result = g_string_new (NULL);
   gboolean found = FALSE;
   gboolean is_agy, is_pi;
@@ -635,7 +651,7 @@ terminal_application_title_format (const gchar *title,
         {
           letter = g_utf8_next_char (letter);
           cursor = g_utf8_next_char (cursor);
-          if (g_str_has_prefix (cursor, "\314\266"))
+          if (g_str_has_prefix (cursor, "\314\266") || (can_reload && g_str_has_prefix (cursor, "\314\262")))
             cursor += 2;
         }
       suffix = cursor;
@@ -650,11 +666,11 @@ terminal_application_title_format (const gchar *title,
           while (position < cursor)
             {
               gunichar character = g_utf8_get_char (position);
-              if (character != 0x336)
+              if (character != 0x336 && !(can_reload && character == 0x332))
                 {
                   g_string_append_unichar (result, character);
-                  if (stale)
-                    g_string_append (result, "\314\266");
+                  if (mark != 0)
+                    g_string_append_unichar (result, mark);
                 }
               position = g_utf8_next_char (position);
             }
@@ -666,12 +682,17 @@ terminal_application_title_format (const gchar *title,
           position = g_utf8_next_char (position);
         }
     }
-  if (stale && !found)
+  if (mark != 0 && !found)
     {
-      gchar *struck = terminal_build_title_format (label, label, TRUE);
+      GString *prefix = g_string_new (NULL);
+      for (const gchar *p = label; *p != '\0'; p = g_utf8_next_char (p))
+        {
+          g_string_append_unichar (prefix, g_utf8_get_char (p));
+          g_string_append_unichar (prefix, mark);
+        }
       g_string_prepend (result, " - ");
-      g_string_prepend (result, struck);
-      g_free (struck);
+      g_string_prepend (result, prefix->str);
+      g_string_free (prefix, TRUE);
     }
   return g_string_free (result, FALSE);
 }
@@ -683,8 +704,9 @@ terminal_application_monitor_format_title (TerminalApplicationMonitor *monitor,
   if (monitor->application == NULL || g_str_equal (monitor->application->label, "opsec-pi")
       || !terminal_freshness_client_is_known (monitor->freshness))
     return g_strdup (title);
+  gboolean reload = terminal_application_monitor_reload_required (monitor);
   return terminal_application_title_format (title, terminal_application_monitor_get_label (monitor),
-                                            terminal_application_monitor_is_stale (monitor));
+                                            terminal_application_monitor_is_stale (monitor) && !reload, reload);
 }
 
 static void

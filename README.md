@@ -176,7 +176,16 @@ component.
   restore working directories, and restore the tab's original title until
   the resumed program sets its own. A managed Pi Opsec viewer is reattached
   to its existing guest pane; that does not restart Pi in the VM.
-- **Update Codex**, **Update Fish**, **Update Pi**, or **Update agy** updates
+- **Restart Fish** starts a fresh shell in the same working directory when
+  its executable is outdated or its user configuration changed since startup.
+  The patched Breeze decoration and Application Launcher show Fish in yellow
+  for a newer config, or red in the decoration for an outdated executable.
+  Shell-local variables are not retained.
+- **Restart Pi** appears with a yellow Pi label when only extensions or the
+  launch profile changed. **Update Pi** takes priority if the SDK changed.
+  Both restart the exact session through the same verified supervisor, not
+  by typing a command into the pane. A current Pi shows a disabled **Update Pi**.
+- **Update Codex**, **Update Pi**, or **Update agy** updates
   the identified foreground program without replacing the terminal window.
   In tmux it targets the active pane's program, not another pane or the
   server. On a compatible Pi supervisor it can resume the same chat and retain

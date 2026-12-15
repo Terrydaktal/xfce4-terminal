@@ -78,6 +78,29 @@ class ProgramUpdateTests(unittest.TestCase):
         self.backend.wait_for_confirmation.assert_not_called()
         self.assertEqual(self.backend.call.call_count, 2)
 
+    def test_same_image_fish_reload_requires_current_config_evidence(self):
+        self.process["application"] = "fish"
+        self.report["actions"][0]["program"].update(identity=self.process.copy(), executable="/latest/fish")
+        with patch.object(mechanics, "fish_config_changed", side_effect=[True, False]):
+            with self.assertRaisesRegex(processes.UpdateError, "already runs"):
+                self.run_program((True, True))
+        self.assertEqual(self.backend.call.call_count, 2)
+        with patch.object(mechanics, "fish_config_changed", return_value=True) as changed:
+            self.run_program((True, True))
+        self.assertEqual(changed.call_count, 2)
+        self.assertEqual(self.backend.call.call_args_list[-2].args[3], "StartApplicationUpdate")
+
+    def test_fish_config_check_rejects_wrong_process_or_missing_evidence(self):
+        process = dict(self.process, pid=os.getpid(), application="fish")
+        image = os.stat("/proc/self/exe")
+        target = dict(pid=os.getpid(), start_time=456, image_dev=image.st_dev,
+                      image_ino=image.st_ino, launch_path="/latest/fish")
+        report = dict(target, schema_version=1, target=target, status="current", fish_config_changed=True)
+        for values, expected in [({}, True), ({"start_time": 457}, False), ({"fish_config_changed": False}, False),
+                                 ({"target": dict(target, pid=123)}, False), ({"status": "unknown"}, False)]:
+            self.backend.call.return_value = [json.dumps(dict(report, **values))]
+            self.assertEqual(mechanics.fish_config_changed(self.backend, ":1.2", process, "/latest/fish"), expected)
+
     def test_active_codex_is_not_interrupted_by_one_click_update(self):
         self.report["actions"][0]["activity_warning"] = "1 Codex session(s) working may be interrupted."
         with self.assertRaisesRegex(processes.UpdateError, "Retry when Codex is idle"):

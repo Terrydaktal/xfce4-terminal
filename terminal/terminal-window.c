@@ -2235,8 +2235,6 @@ terminal_window_update_application_name (const gchar *application)
 {
   if (g_strcmp0 (application, "codex") == 0)
     return "Codex";
-  if (g_strcmp0 (application, "fish") == 0)
-    return "Fish";
   if (g_strcmp0 (application, "pi") == 0 || g_strcmp0 (application, "opsec-pi") == 0)
     return "Pi";
   return application;
@@ -2254,7 +2252,8 @@ terminal_window_application_update_tab_matches (TerminalWindow *window,
 static gboolean
 terminal_window_application_has_update (TerminalApplicationMonitor *monitor)
 {
-  return terminal_application_monitor_is_stale (monitor);
+  return terminal_application_monitor_is_stale (monitor)
+         || terminal_application_monitor_reload_required (monitor);
 }
 
 static void
@@ -2270,8 +2269,14 @@ terminal_window_update_application_item (TerminalApplicationMonitor *monitor,
                        && terminal_window_application_update_tab_matches (window, item);
   if (available)
     {
-      /* Translators: %s is the detected application's name. */
-      gchar *label = g_strdup_printf (_("Update %s"), terminal_window_update_application_name (application));
+      gchar *label;
+      if (g_str_equal (application, "fish"))
+        label = g_strdup (_("Restart Fish"));
+      else if (g_str_equal (application, "pi") && terminal_application_monitor_reload_required (monitor))
+        label = g_strdup (_("Restart Pi"));
+      else
+        /* Translators: %s is the detected application's name. */
+        label = g_strdup_printf (_("Update %s"), terminal_window_update_application_name (application));
       gtk_menu_item_set_label (GTK_MENU_ITEM (item), label);
       g_free (label);
     }

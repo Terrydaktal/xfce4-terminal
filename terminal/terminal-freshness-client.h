@@ -25,6 +25,12 @@ terminal_freshness_client_is_known (TerminalFreshnessClient *client);
 gboolean
 terminal_freshness_client_is_stale (TerminalFreshnessClient *client);
 
+gboolean
+terminal_freshness_client_fish_config_changed (TerminalFreshnessClient *client);
+
+gboolean
+terminal_freshness_client_pi_reload_required (TerminalFreshnessClient *client);
+
 G_END_DECLS
 
 #endif

@@ -16,7 +16,7 @@ struct _TerminalFreshnessClient
   GPid pid;
   guint64 start, dev, ino, revision;
   guint generation, watch, subscription, heartbeat;
-  gboolean known, stale, checking;
+  gboolean known, stale, fish_config_changed, pi_reload_required, checking;
 };
 
 typedef struct
@@ -31,12 +31,16 @@ static void
 refresh (TerminalFreshnessClient *client);
 
 static void
-set_status (TerminalFreshnessClient *client, gboolean known, gboolean stale)
+set_status (TerminalFreshnessClient *client, gboolean known, gboolean stale,
+            gboolean fish_config_changed, gboolean pi_reload_required)
 {
-  if (client->known != known || client->stale != stale)
+  if (client->known != known || client->stale != stale || client->fish_config_changed != fish_config_changed
+      || client->pi_reload_required != pi_reload_required)
     {
       client->known = known;
       client->stale = stale;
+      client->fish_config_changed = fish_config_changed;
+      client->pi_reload_required = pi_reload_required;
       g_signal_emit_by_name (client, "changed");
     }
 }
@@ -48,6 +52,14 @@ string_member (JsonObject *object, const gchar *name)
   return node != NULL && JSON_NODE_HOLDS_VALUE (node) && json_node_get_value_type (node) == G_TYPE_STRING
            ? json_node_get_string (node)
            : NULL;
+}
+
+static gboolean
+true_member (JsonObject *object, const gchar *name)
+{
+  JsonNode *node = json_object_get_member (object, name);
+  return node != NULL && JSON_NODE_HOLDS_VALUE (node) && json_node_get_value_type (node) == G_TYPE_BOOLEAN
+         && json_node_get_boolean (node);
 }
 
 static gboolean
@@ -90,7 +102,10 @@ apply_report (TerminalFreshnessClient *client, const gchar *json)
               if ((guint64) json_node_get_int (revision) >= client->revision)
                 {
                   client->revision = json_node_get_int (revision);
-                  set_status (client, !unknown, g_str_equal (status, "outdated"));
+                  gboolean outdated = g_str_equal (status, "outdated");
+                  set_status (client, !unknown, outdated,
+                              !unknown && true_member (report, "fish_config_changed"),
+                              outdated && true_member (report, "pi_reload_required"));
                 }
             }
         }
@@ -112,7 +127,7 @@ reply_received (GObject *source, GAsyncResult *result, gpointer data)
       if (reply != NULL)
         g_variant_get (reply, "(&s)", &json);
       if (json == NULL || !apply_report (client, json))
-        set_status (client, FALSE, FALSE);
+        set_status (client, FALSE, FALSE, FALSE, FALSE);
     }
   g_clear_pointer (&reply, g_variant_unref);
   g_object_unref (client);
@@ -157,7 +172,7 @@ reset (TerminalFreshnessClient *client)
   g_clear_object (&client->cancel);
   client->cancel = g_cancellable_new ();
   client->checking = FALSE;
-  set_status (client, FALSE, FALSE);
+  set_status (client, FALSE, FALSE, FALSE, FALSE);
 }
 
 static void
@@ -257,4 +272,16 @@ gboolean
 terminal_freshness_client_is_stale (TerminalFreshnessClient *client)
 {
   return client->known && client->stale;
+}
+
+gboolean
+terminal_freshness_client_fish_config_changed (TerminalFreshnessClient *client)
+{
+  return client->fish_config_changed;
+}
+
+gboolean
+terminal_freshness_client_pi_reload_required (TerminalFreshnessClient *client)
+{
+  return client->pi_reload_required;
 }

@@ -31,6 +31,9 @@ terminal_application_monitor_get_update_target (TerminalApplicationMonitor *moni
 gboolean
 terminal_application_monitor_is_stale (TerminalApplicationMonitor *monitor);
 
+gboolean
+terminal_application_monitor_reload_required (TerminalApplicationMonitor *monitor);
+
 gchar *
 terminal_application_monitor_format_title (TerminalApplicationMonitor *monitor,
                                            const gchar *title);
@@ -38,7 +41,8 @@ terminal_application_monitor_format_title (TerminalApplicationMonitor *monitor,
 gchar *
 terminal_application_title_format (const gchar *title,
                                    const gchar *label,
-                                   gboolean stale);
+                                   gboolean stale,
+                                   gboolean reload_required);
 
 G_END_DECLS
 

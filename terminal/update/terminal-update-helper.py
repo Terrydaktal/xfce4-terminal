@@ -275,6 +275,29 @@ class Backend:
                   "(s)", [self.request["service"]])
 
 
+def fish_config_changed(backend, owner, process, executable):
+    """Allow a same-image reload only for this Fish instance's verified config change."""
+    image = os.stat(f"/proc/{process['pid']}/exe")
+    target = dict(pid=process["pid"], start_time=process["start_ticks"],
+                  image_dev=image.st_dev, image_ino=image.st_ino, launch_path=executable)
+    deadline = time.monotonic() + 2
+    while True:
+        backend.check_cancelled()
+        raw = backend.call(owner, "/Freshness", LAUNCHER + ".Freshness1", "GetProcessStatus",
+                           "(uttts)", tuple(target.values()), timeout=2000)[0]
+        if len(raw) > 16384:
+            return False
+        report = json.loads(raw)
+        if report.get("schema_version") != 1 or report.get("target") != target:
+            return False
+        if report.get("status") != "unknown" or report.get("reason") != "Inspection pending":
+            return (report.get("status") == "current" and report.get("fish_config_changed") is True
+                    and all(report.get(key) == target[key] for key in ("start_time", "image_dev", "image_ino")))
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+
+
 def update_program(backend):
     """Use the daemon's exact-process preview; this path never replaces a window."""
     request = backend.request
@@ -332,13 +355,16 @@ def update_program(backend):
     if action["program"]["identity"] != process:
         raise UpdateError("The application updater selected a different process")
 
-    def require_new_build():
+    def require_restart_reason():
         # Pi's executable in the plan is a launcher, not the observed client image.
         if process["application"] not in ("pi", "opsec-pi") and os.path.samefile(
                 action["program"]["executable"], f"/proc/{process['pid']}/exe"):
+            if process["application"] == "fish" and fish_config_changed(
+                    backend, owner, process, action["program"]["executable"]):
+                return
             raise UpdateError("The active application already runs the selected build")
 
-    require_new_build()
+    require_restart_reason()
     if action.get("activity_warning"):
         raise UpdateError("Codex is busy or its activity could not be verified. "
                           "Retry when Codex is idle; nothing was restarted.")
@@ -346,7 +372,7 @@ def update_program(backend):
     backend.wait_for_confirmation(300)
     backend.check_cancelled()
     require_active_tab()
-    require_new_build()
+    require_restart_reason()
     tracker("StartApplicationUpdate", "(ssb)", job, "program", True)
     backend.publish(dict(phase="running", message="Restarting the active application"))
     report = wait_report(("ready", "running"), 285)
