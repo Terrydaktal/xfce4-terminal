@@ -8,6 +8,10 @@
 pid_t
 terminal_tmux_pane_foreground_pid (pid_t client_pid);
 
+/* Resolve both PIDs from the same verified client row. */
+pid_t
+terminal_tmux_pane_and_server (pid_t client_pid, pid_t *server_pid, gboolean *config_changed);
+
 /* Identify the managed guest tmux viewer, not arbitrary SSH sessions. */
 gchar *
 terminal_tmux_opsec_viewer_path (pid_t pid);

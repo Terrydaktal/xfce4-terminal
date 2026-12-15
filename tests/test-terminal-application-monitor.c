@@ -357,6 +357,58 @@ target_changed (Fixture *fixture, gconstpointer data)
 }
 
 static void
+tmux_server_title (Fixture *fixture, gconstpointer data)
+{
+  g_autofree gchar *client = g_find_program_in_path ("tmux");
+  g_autofree gchar *server = g_build_filename (fixture->directory, "tmux", NULL);
+  g_autofree gchar *bin = g_build_filename (fixture->directory, "bin", NULL);
+  g_autofree gchar *viewer = g_build_filename (bin, "tmux", NULL);
+  const gchar *marked = "t\314\266m\314\266u\314\266x\314\266";
+  const gchar *title = "tmux - codex - ~/repos/tmux - Terminal";
+  const gchar *yellow = "t\u0332m\u0332u\u0332x\u0332 - codex - ~/repos/tmux - Terminal";
+  g_autofree gchar *old = g_strconcat (marked, " - codex - ~/repos/tmux - Terminal", NULL);
+  g_autofree gchar *both = g_strconcat (marked, ": work - ", struck_codex, " - Terminal", NULL);
+  gint status;
+
+  /* The client and server must not share a launch path. */
+  g_assert_nonnull (client);
+  g_assert_cmpint (g_mkdir (bin, 0700), ==, 0);
+  copy_image (client, viewer);
+  copy_image (client, server);
+  const gchar *create[] = { server, "-S", fixture->socket, "-f", "/dev/null", "new-session",
+                            "-d", "-s", "test", fixture->program, "--hold", NULL };
+  g_assert_true (g_spawn_sync (NULL, (gchar **) create, NULL, 0, NULL, NULL, NULL, NULL, &status, NULL));
+  g_assert_cmpint (status, ==, 0);
+  const gchar *attach[] = { viewer, "-N", "-S", fixture->socket, "attach", "-t", "test", NULL };
+  /* An updated window has a shell waiting for tmux in the same process group. */
+  const gchar *wrapped[] = { "/bin/sh", "-c", "\"$@\"; exit $?", "sh", viewer, "-N", "-S",
+                             fixture->socket, "attach", "-t", "test", NULL };
+  start (fixture, data != NULL ? wrapped : attach);
+  wait_label (fixture, "codex");
+  copy_image (APPLICATION_FIXTURE_NEXT, viewer);
+  wait_title (fixture, title, yellow);
+  copy_image (APPLICATION_FIXTURE_NEXT, server);
+  wait_title (fixture, yellow, old);
+  copy_image (client, viewer);
+  wait_title (fixture, title, old);
+  wait_title (fixture, old, old);
+  wait_title (fixture, "notes - tmux - Terminal", "notes - tmux - Terminal");
+  g_assert_false (terminal_application_monitor_is_stale (fixture->monitor));
+
+  copy_image (APPLICATION_FIXTURE_NEXT, fixture->program);
+  wait_title (fixture, "tmux: work - codex - Terminal", both);
+  copy_image (APPLICATION_FIXTURE, fixture->wrapper);
+  const gchar *unknown[] = { "new-window", "-t", "test:", fixture->wrapper, "--hold", NULL };
+  tmux_command (fixture, unknown);
+  wait_label (fixture, NULL);
+  wait_title (fixture, title, old);
+  copy_image (client, server);
+  wait_title (fixture, old, title);
+  g_remove (viewer);
+  g_rmdir (bin);
+}
+
+static void
 through_tmux (Fixture *fixture, gconstpointer data)
 {
   gchar *tmux = g_find_program_in_path ("tmux");
@@ -559,6 +611,8 @@ main (int argc, char **argv)
   g_test_add ("/application/launch-symlink-retarget", Fixture, NULL, setup, retarget, teardown);
   g_test_add ("/application/stale-task-after-tab-switch", Fixture, NULL, setup, target_changed, teardown);
   g_test_add ("/application/tmux-active-pane", Fixture, NULL, setup, through_tmux, teardown);
+  g_test_add ("/application/tmux-server-title", Fixture, NULL, setup, tmux_server_title, teardown);
+  g_test_add ("/application/tmux-wrapped-title", Fixture, GINT_TO_POINTER (1), setup, tmux_server_title, teardown);
   GSubprocess *service = freshness_test_service_start ();
   gint result = g_test_run ();
   freshness_test_service_stop (service);

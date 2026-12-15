@@ -28,6 +28,9 @@ typedef struct
   gint fd;
   guint generation;
   Application *previous;
+  Application *client;
+  Application *server;
+  gboolean config_changed;
 } ApplicationCheck;
 
 struct _TerminalApplicationMonitor
@@ -41,6 +44,9 @@ struct _TerminalApplicationMonitor
   gboolean check_again;
   Application *application;
   TerminalFreshnessClient *freshness;
+  TerminalFreshnessClient *client_freshness;
+  TerminalFreshnessClient *server_freshness;
+  gboolean config_changed;
 };
 
 G_DEFINE_TYPE (TerminalApplicationMonitor, terminal_application_monitor, G_TYPE_OBJECT)
@@ -58,11 +64,20 @@ application_free (gpointer data)
 }
 
 static void
+clear_attachment (ApplicationCheck *check)
+{
+  g_clear_pointer (&check->client, application_free);
+  g_clear_pointer (&check->server, application_free);
+  check->config_changed = FALSE;
+}
+
+static void
 check_free (gpointer data)
 {
   ApplicationCheck *check = data;
   close (check->fd);
   application_free (check->previous);
+  clear_attachment (check);
   g_free (check);
 }
 
@@ -278,7 +293,8 @@ static Application *
 resolve_application (GPid pid,
                      gint group,
                      guint depth,
-                     guint *remaining)
+                     guint *remaining,
+                     ApplicationCheck *attachment)
 {
   Application *application, *selected = NULL;
   GArray *children;
@@ -294,8 +310,19 @@ resolve_application (GPid pid,
     goto out;
   if (g_str_equal (application->label, "tmux"))
     {
-      gint foreground = terminal_tmux_pane_foreground_pid (pid);
-      selected = resolve_application (foreground, foreground, depth + 1, remaining);
+      GPid server_pid;
+      gboolean changed;
+      gint foreground = terminal_tmux_pane_and_server (pid, &server_pid, &changed);
+      if (attachment != NULL && server_pid > 1)
+        {
+          attachment->client = g_steal_pointer (&application);
+          attachment->server = read_application (server_pid);
+          if (attachment->server != NULL && !g_str_equal (attachment->server->label, "tmux"))
+            g_clear_pointer (&attachment->server, application_free);
+          attachment->config_changed = changed;
+        }
+      /* Nested programs must not replace the outer terminal's attachment. */
+      selected = resolve_application (foreground, foreground, depth + 1, remaining, NULL);
       goto out;
     }
   if (!is_shell (application->label) && !is_runtime (application->label))
@@ -314,17 +341,20 @@ resolve_application (GPid pid,
           application_free (peer);
           continue;
         }
-      has_children = TRUE;
-      Application *candidate = peer != NULL ? resolve_application (child, group, depth + 1, remaining) : NULL;
-      application_free (peer);
-      if (candidate == NULL || selected != NULL)
+      /* After Update Terminal, Fish leads the foreground group and waits
+       * for its tmux child. Only follow a unique same-group child. */
+      if (has_children || peer == NULL)
         {
-          application_free (candidate);
+          application_free (peer);
+          if (attachment != NULL)
+            clear_attachment (attachment);
           g_clear_pointer (&selected, application_free);
           g_array_unref (children);
           goto out; /* A pipeline or unresolved peer is not one known application. */
         }
-      selected = candidate;
+      has_children = TRUE;
+      application_free (peer);
+      selected = resolve_application (child, group, depth + 1, remaining, attachment);
     }
   g_array_unref (children);
   if (selected == NULL && !has_children && is_shell (application->label) && interactive_shell (application))
@@ -432,7 +462,7 @@ check_worker (GTask *task,
   gint group = tcgetpgrp (check->fd);
   guint remaining = 128;
 
-  application = resolve_application (group, group, 0, &remaining);
+  application = resolve_application (group, group, 0, &remaining, check);
   if (application != NULL)
     {
       Application *after;
@@ -440,10 +470,14 @@ check_worker (GTask *task,
         application->launch_path = same_application (application, check->previous)
           ? g_strdup (check->previous->launch_path) : launch_path (application);
       after = read_application (application->pid);
-      if (!same_application (application, after)
-          || tcgetpgrp (check->fd) != group)
+      if (!same_application (application, after))
         g_clear_pointer (&application, application_free);
       application_free (after);
+    }
+  if (tcgetpgrp (check->fd) != group)
+    {
+      g_clear_pointer (&application, application_free);
+      clear_attachment (check);
     }
 #endif
   g_task_return_pointer (task, application, application_free);
@@ -464,6 +498,17 @@ clear_application (TerminalApplicationMonitor *monitor)
 }
 
 static void
+track_image (TerminalFreshnessClient *freshness, Application *image)
+{
+  /* Ask the service to resolve each process's own published installation. */
+  if (image != NULL)
+    terminal_freshness_client_set_target (freshness, image->pid, image->start,
+                                          image->image.st_dev, image->image.st_ino, NULL);
+  else
+    terminal_freshness_client_set_target (freshness, 0, 0, 0, 0, NULL);
+}
+
+static void
 check_finished (GObject *object,
                 GAsyncResult *result,
                 gpointer data)
@@ -475,6 +520,13 @@ check_finished (GObject *object,
   monitor->checking = FALSE;
   if (check->generation == monitor->generation)
     {
+      track_image (monitor->client_freshness, check->client);
+      track_image (monitor->server_freshness, check->server);
+      if (monitor->config_changed != check->config_changed)
+        {
+          monitor->config_changed = check->config_changed;
+          g_signal_emit_by_name (monitor, "changed");
+        }
       if (!same_application (application, monitor->application))
         {
           clear_application (monitor);
@@ -545,6 +597,9 @@ terminal_application_monitor_set_target (TerminalApplicationMonitor *monitor,
   monitor->original_fd = pty_fd;
   monitor->fd = pty_fd >= 0 ? fcntl (pty_fd, F_DUPFD_CLOEXEC, 3) : -1;
   monitor->child_pid = child_pid;
+  monitor->config_changed = FALSE;
+  track_image (monitor->client_freshness, NULL);
+  track_image (monitor->server_freshness, NULL);
   clear_application (monitor);
   g_signal_emit_by_name (monitor, "changed");
   terminal_application_monitor_refresh (monitor);
@@ -701,9 +756,32 @@ gchar *
 terminal_application_monitor_format_title (TerminalApplicationMonitor *monitor,
                                            const gchar *title)
 {
+  /* Only the leading tmux component belongs to the server. A session,
+   * directory or task later in the caption can also be named "tmux". */
+  static const gchar *const prefixes[] = { "tmux", "t\u0332m\u0332u\u0332x\u0332", "t\u0336m\u0336u\u0336x\u0336" };
+  g_autofree gchar *server_title = NULL;
+  gboolean red = terminal_freshness_client_is_stale (monitor->server_freshness);
+  gboolean yellow = monitor->config_changed || terminal_freshness_client_is_stale (monitor->client_freshness);
+  if (red || yellow || terminal_freshness_client_is_known (monitor->server_freshness)
+      || terminal_freshness_client_is_known (monitor->client_freshness))
+    {
+      const gchar *prefix = prefixes[red ? 2 : yellow ? 1 : 0];
+      for (guint i = 0; i < G_N_ELEMENTS (prefixes); i++)
+        {
+          if (!g_str_has_prefix (title, prefixes[i]))
+            continue;
+          const gchar *suffix = title + strlen (prefixes[i]);
+          if (g_str_has_prefix (suffix, " - ") || g_str_has_prefix (suffix, ": "))
+            {
+              if (prefix != prefixes[i])
+                title = server_title = g_strconcat (prefix, suffix, NULL);
+              break;
+            }
+        }
+    }
   if (monitor->application == NULL || g_str_equal (monitor->application->label, "opsec-pi")
       || !terminal_freshness_client_is_known (monitor->freshness))
-    return g_strdup (title);
+    return server_title != NULL ? g_steal_pointer (&server_title) : g_strdup (title);
   gboolean reload = terminal_application_monitor_reload_required (monitor);
   return terminal_application_title_format (title, terminal_application_monitor_get_label (monitor),
                                             terminal_application_monitor_is_stale (monitor) && !reload, reload);
@@ -716,6 +794,10 @@ terminal_application_monitor_finalize (GObject *object)
   if (monitor->fd >= 0)
     close (monitor->fd);
   g_signal_handlers_disconnect_by_data (monitor->freshness, monitor);
+  g_signal_handlers_disconnect_by_data (monitor->server_freshness, monitor);
+  g_signal_handlers_disconnect_by_data (monitor->client_freshness, monitor);
+  g_clear_object (&monitor->client_freshness);
+  g_clear_object (&monitor->server_freshness);
   clear_application (monitor);
   g_clear_object (&monitor->freshness);
   G_OBJECT_CLASS (terminal_application_monitor_parent_class)->finalize (object);
@@ -735,6 +817,10 @@ terminal_application_monitor_init (TerminalApplicationMonitor *monitor)
   monitor->fd = -1;
   monitor->original_fd = -1;
   monitor->freshness = terminal_freshness_client_new ();
+  monitor->server_freshness = terminal_freshness_client_new ();
+  monitor->client_freshness = terminal_freshness_client_new ();
+  g_signal_connect_object (monitor->client_freshness, "changed", G_CALLBACK (build_checked), monitor, 0);
+  g_signal_connect_object (monitor->server_freshness, "changed", G_CALLBACK (build_checked), monitor, 0);
   g_signal_connect_object (monitor->freshness, "changed", G_CALLBACK (build_checked), monitor, 0);
 }
 

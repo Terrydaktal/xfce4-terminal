@@ -201,6 +201,16 @@ terminal_tmux_set_wheel_step (pid_t client_pid, int pty_fd, guint tenths)
 pid_t
 terminal_tmux_pane_foreground_pid (pid_t client_pid)
 {
+  return terminal_tmux_pane_and_server (client_pid, NULL, NULL);
+}
+
+pid_t
+terminal_tmux_pane_and_server (pid_t client_pid, pid_t *server_pid, gboolean *config_changed)
+{
+  if (server_pid != NULL)
+    *server_pid = 0;
+  if (config_changed != NULL)
+    *config_changed = FALSE;
 #ifdef __linux__
   gchar *socket = client_socket (client_pid);
   gchar *executable, *output, **lines;
@@ -210,7 +220,9 @@ terminal_tmux_pane_foreground_pid (pid_t client_pid)
     return 0;
   /* Use the attached client's binary, not a possibly incompatible PATH tmux. */
   executable = g_strdup_printf ("/proc/%d/exe", (gint) client_pid);
-  output = query_clients (executable, socket, "#{client_pid} #{pane_pid}");
+  output = query_clients (executable, socket, config_changed != NULL
+                          ? "#{client_pid} #{pane_pid} #{pid} #{?config_changed,1,0}"
+                          : "#{client_pid} #{pane_pid} #{pid} 0");
   g_free (executable);
   g_free (socket);
   if (output == NULL)
@@ -218,13 +230,18 @@ terminal_tmux_pane_foreground_pid (pid_t client_pid)
   lines = g_strsplit (output, "\n", -1);
   for (guint i = 0; lines[i] != NULL; i++)
     {
-      long client, pane, parent, group, session, tty, foreground;
-      char extra, state;
+      long client, pane, server, parent, group, session, tty, foreground;
+      char extra, state, changed;
       gchar *path, *stat = NULL, *fields;
 
-      if (sscanf (lines[i], "%ld %ld %c", &client, &pane, &extra) != 2
-          || client != client_pid || pane <= 0 || pane > G_MAXINT)
+      if (sscanf (lines[i], "%ld %ld %ld %c %c", &client, &pane, &server, &changed, &extra) != 4
+          || client != client_pid || pane <= 0 || pane > G_MAXINT
+          || server <= 1 || server > G_MAXINT)
         continue;
+      if (server_pid != NULL)
+        *server_pid = (pid_t) server;
+      if (config_changed != NULL)
+        *config_changed = changed == '1';
       path = g_strdup_printf ("/proc/%ld/stat", pane);
       if (g_file_get_contents (path, &stat, NULL, NULL)
           && (fields = strrchr (stat, ')')) != NULL
