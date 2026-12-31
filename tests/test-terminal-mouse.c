@@ -29,64 +29,6 @@ read_input (Fixture *fixture)
 }
 
 static void
-mouse_event_at (Fixture *fixture, GdkEventType type, guint button, guint state, double column, double row)
-{
-  GdkEvent *event = gdk_event_new (type);
-  GdkWindow *window = gtk_widget_get_window (fixture->widget);
-  GList *children = gdk_window_get_children (window);
-  GdkDevice *pointer = gdk_seat_get_pointer (gdk_display_get_default_seat (gdk_window_get_display (window)));
-  GtkBorder padding;
-  double x, y;
-
-  /* VTE rejects pointer coordinates unless they belong to its input window. */
-  for (GList *child = children; child != NULL; child = child->next)
-    {
-      gpointer owner;
-      gdk_window_get_user_data (child->data, &owner);
-      if (owner == fixture->widget && gdk_window_is_input_only (child->data))
-        {
-          window = child->data;
-          break;
-        }
-    }
-  g_list_free (children);
-
-  gtk_style_context_get_padding (gtk_widget_get_style_context (fixture->widget), GTK_STATE_FLAG_NORMAL, &padding);
-  x = padding.left + column * vte_terminal_get_char_width (fixture->terminal);
-  y = padding.top + row * vte_terminal_get_char_height (fixture->terminal);
-  event->any.window = g_object_ref (window);
-  if (type == GDK_MOTION_NOTIFY)
-    {
-      event->motion.x = x;
-      event->motion.y = y;
-      event->motion.state = state;
-    }
-  else if (type == GDK_SCROLL)
-    {
-      event->scroll.x = x;
-      event->scroll.y = y;
-      event->scroll.state = state;
-      event->scroll.direction = button;
-    }
-  else
-    {
-      event->button.x = x;
-      event->button.y = y;
-      event->button.button = button;
-      event->button.state = state;
-    }
-  gdk_event_set_device (event, pointer);
-  gtk_widget_event (fixture->widget, event);
-  gdk_event_free (event);
-}
-
-static void
-mouse_event (Fixture *fixture, GdkEventType type, guint button, guint state, double column)
-{
-  mouse_event_at (fixture, type, button, state, column, 0.5);
-}
-
-static void
 double_click_position (Fixture *fixture, double column, double row)
 {
   mouse_event_at (fixture, GDK_BUTTON_PRESS, 1, 0, column, row);
@@ -101,14 +43,6 @@ double_click_at (Fixture *fixture, gsize offset)
 {
   glong columns = vte_terminal_get_column_count (fixture->terminal);
   double_click_position (fixture, offset % columns + 0.1, offset / columns + 0.5);
-}
-
-static void
-drag (Fixture *fixture, guint modifiers, double start, double end)
-{
-  mouse_event (fixture, GDK_BUTTON_PRESS, 1, modifiers, start);
-  mouse_event (fixture, GDK_MOTION_NOTIFY, 1, modifiers | GDK_BUTTON1_MASK, end);
-  mouse_event (fixture, GDK_BUTTON_RELEASE, 1, modifiers | GDK_BUTTON1_MASK, end);
 }
 
 static void

@@ -40,29 +40,6 @@ record_input (const gchar *path)
 }
 
 static void
-key_event (Fixture *fixture, guint keyval, guint state)
-{
-  GdkEvent *event = gdk_event_new (GDK_KEY_PRESS);
-  GdkDisplay *display = gtk_widget_get_display (fixture->widget);
-  GdkKeymapKey *keys = NULL;
-  gint count = 0;
-
-  event->key.window = g_object_ref (gtk_widget_get_window (fixture->widget));
-  event->key.keyval = keyval;
-  event->key.state = state;
-  if (gdk_keymap_get_entries_for_keyval (gdk_keymap_get_for_display (display), keyval, &keys, &count)
-      && count > 0)
-    {
-      event->key.hardware_keycode = keys[0].keycode;
-      event->key.group = keys[0].group;
-    }
-  g_free (keys);
-  gdk_event_set_device (event, gdk_seat_get_keyboard (gdk_display_get_default_seat (display)));
-  gtk_widget_event (fixture->widget, event);
-  gdk_event_free (event);
-}
-
-static void
 check_recording (const gchar *path, const gchar *expected)
 {
   gint64 deadline = g_get_monotonic_time () + 3 * G_USEC_PER_SEC;
