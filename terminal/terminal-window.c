@@ -2312,7 +2312,7 @@ static GtkWidget *
 terminal_window_get_context_menu (TerminalScreen *screen,
                                   TerminalWindow *window)
 {
-  GtkWidget *context_menu, *update_item, *application_item;
+  GtkWidget *context_menu, *update_item, *application_item, *open_tab;
   GWeakRef *update_window;
   GList *children, *lp;
 
@@ -2346,15 +2346,14 @@ terminal_window_get_context_menu (TerminalScreen *screen,
   terminal_window_update_application_item (window->priv->application_monitor, application_item);
   terminal_application_monitor_refresh (window->priv->application_monitor);
   xfce_gtk_menu_append_separator (GTK_MENU_SHELL (context_menu));
-  /* Link-specific actions belong below the window actions, not above them. */
-  g_object_set_data (G_OBJECT (context_menu), "terminal-context-menu-link-position", GINT_TO_POINTER (5));
 
-  xfce_gtk_menu_item_new_from_action_entry (get_action_entry (TERMINAL_WINDOW_ACTION_NEW_TAB), G_OBJECT (window), GTK_MENU_SHELL (context_menu));
+  terminal_window_menu_add_section (window, context_menu, MENU_SECTION_COPY | MENU_SECTION_PASTE, FALSE);
+
+  open_tab = xfce_gtk_menu_item_new_from_action_entry (get_action_entry (TERMINAL_WINDOW_ACTION_NEW_TAB), G_OBJECT (window), GTK_MENU_SHELL (context_menu));
+  g_object_set_data (G_OBJECT (context_menu), "terminal-context-menu-open-before", open_tab);
   xfce_gtk_menu_item_new_from_action_entry (get_action_entry (TERMINAL_WINDOW_ACTION_NEW_WINDOW), G_OBJECT (window), GTK_MENU_SHELL (context_menu));
   xfce_gtk_menu_item_new_from_action_entry (get_action_entry (TERMINAL_WINDOW_ACTION_OPEN_FOLDER), G_OBJECT (window), GTK_MENU_SHELL (context_menu));
   xfce_gtk_menu_append_separator (GTK_MENU_SHELL (context_menu));
-
-  terminal_window_menu_add_section (window, context_menu, MENU_SECTION_COPY | MENU_SECTION_PASTE, FALSE);
 
   xfce_gtk_toggle_menu_item_new_from_action_entry (get_action_entry (TERMINAL_WINDOW_ACTION_SHOW_MENUBAR), G_OBJECT (window), gtk_widget_is_visible (window->menubar), GTK_MENU_SHELL (context_menu));
   xfce_gtk_toggle_menu_item_new_from_action_entry (get_action_entry (TERMINAL_WINDOW_ACTION_FULLSCREEN), G_OBJECT (window), window->is_fullscreen, GTK_MENU_SHELL (context_menu));

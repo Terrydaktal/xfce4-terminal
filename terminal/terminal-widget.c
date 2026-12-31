@@ -876,15 +876,12 @@ terminal_widget_context_menu (TerminalWidget *widget,
   const gchar *copy_label;
   const gchar *open_label = NULL;
   GList *children;
-  gint link_position;
   guint id;
   TerminalHyperlink link;
 
   g_signal_emit (G_OBJECT (widget), widget_signals[GET_CONTEXT_MENU], 0, &menu);
   if (G_UNLIKELY (menu == NULL))
     return;
-
-  link_position = GPOINTER_TO_INT (g_object_get_data (G_OBJECT (menu), "terminal-context-menu-link-position"));
 
   /* check if we have a match */
   link = terminal_widget_get_link (widget, (GdkEvent *) event);
@@ -933,7 +930,12 @@ terminal_widget_context_menu (TerminalWidget *widget,
           g_object_set_data_full (G_OBJECT (item_open), I_ ("terminal-widget-link"), g_strdup (link.uri), g_free);
           g_object_set_data_full (G_OBJECT (item_open), I_ ("terminal-widget-link-type"), g_memdup (&link.type, sizeof (link.type)), g_free);
           g_signal_connect_swapped (G_OBJECT (item_open), "activate", G_CALLBACK (terminal_widget_context_menu_open), widget);
-          gtk_menu_reorder_child (GTK_MENU (menu), item_open, link_position);
+          children = gtk_container_get_children (GTK_CONTAINER (menu));
+          gpointer open_before = g_object_get_data (G_OBJECT (menu), "terminal-context-menu-open-before");
+          gint open_position = g_list_index (children, open_before);
+          if (open_position >= 0)
+            gtk_menu_reorder_child (GTK_MENU (menu), item_open, open_position);
+          g_list_free (children);
         }
 
       g_free (link.uri);

@@ -1166,6 +1166,8 @@ assert_window_menu_header (GtkWidget *menu)
   g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 2)), ==, "_Update Terminal");
   g_assert_false (gtk_widget_get_visible (g_list_nth_data (items, 3)));
   g_assert_true (GTK_IS_SEPARATOR_MENU_ITEM (g_list_nth_data (items, 4)));
+  g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 5)), ==, "_Copy");
+  g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 6)), ==, "Copy as _HTML");
   g_assert_cmpstr (gtk_menu_item_get_label (g_list_last (items)->data), ==, "Zoom");
   find_menu_image (g_list_nth_data (items, 0), &image);
   g_assert_true (GTK_IS_IMAGE (image));
@@ -1195,7 +1197,9 @@ show_info_context_menu (Fixture *fixture, gconstpointer data G_GNUC_UNUSED)
   g_object_ref_sink (menu);
   assert_window_menu_header (menu);
   GList *items = gtk_container_get_children (GTK_CONTAINER (menu));
-  g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 5)), ==, "Open _Tab");
+  g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 13)), ==, "Paste _Selection");
+  g_assert_true (GTK_IS_SEPARATOR_MENU_ITEM (g_list_nth_data (items, 14)));
+  g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 15)), ==, "Open _Tab");
   gtk_menu_item_activate (GTK_MENU_ITEM (items->data));
   g_list_free (items);
   gint64 deadline = g_get_monotonic_time () + 5 * G_TIME_SPAN_SECOND;
@@ -1242,16 +1246,18 @@ inspect_link_menu (GSignalInvocationHint *hint, guint n_values,
     {
       GList *items = gtk_container_get_children (GTK_CONTAINER (menu));
       assert_window_menu_header (menu);
-      g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 5)), ==, inspection->open_label);
-      g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 6)), ==, "Open _Tab");
-      g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 7)), ==, "Open T_erminal");
-      g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 8)), ==, "_Open File Manager Here");
-      g_assert_true (GTK_IS_SEPARATOR_MENU_ITEM (g_list_nth_data (items, 9)));
-      g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 10)), ==, "_Copy");
-      g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 11)), ==, "Copy as _HTML");
-      GtkWidget *copy = g_list_nth_data (items, 12);
+      GtkWidget *copy = g_list_nth_data (items, 7);
       g_assert_cmpstr (gtk_menu_item_get_label (GTK_MENU_ITEM (copy)), ==, inspection->copy_label);
-      g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 13)), ==, "Copy All Scrollback");
+      g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 8)), ==, "Copy All Scrollback");
+      GtkWidget *paste_selection = g_list_nth_data (items, 14);
+      g_assert_cmpstr (gtk_menu_item_get_label (GTK_MENU_ITEM (paste_selection)), ==, "Paste _Selection");
+      g_assert_true (GTK_IS_SEPARATOR_MENU_ITEM (g_list_nth_data (items, 15)));
+      GtkWidget *open = g_list_nth_data (items, 16);
+      g_assert_cmpstr (gtk_menu_item_get_label (GTK_MENU_ITEM (open)), ==, inspection->open_label);
+      g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 17)), ==, "Open _Tab");
+      g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 18)), ==, "Open T_erminal");
+      g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 19)), ==, "_Open File Manager Here");
+      g_assert_true (GTK_IS_SEPARATOR_MENU_ITEM (g_list_nth_data (items, 20)));
       GtkWidget *image = NULL;
       const gchar *icon_name = NULL;
       find_menu_image (copy, &image);
@@ -1260,16 +1266,11 @@ inspect_link_menu (GSignalInvocationHint *hint, guint n_values,
       gtk_image_get_icon_name (GTK_IMAGE (image), &icon_name, NULL);
       g_assert_cmpstr (icon_name, ==, "edit-copy");
       image = NULL;
-      find_menu_image (g_list_nth_data (items, 5), &image);
+      find_menu_image (open, &image);
       g_assert_true (GTK_IS_IMAGE (image));
       g_assert_true (gtk_widget_get_visible (image));
       gtk_image_get_icon_name (GTK_IMAGE (image), &icon_name, NULL);
       g_assert_cmpstr (icon_name, ==, g_str_equal (inspection->open_label, "Compose Email") ? "mail-message-new" : "document-open");
-      GtkWidget *paste_selection = NULL;
-      for (GList *item = items; item != NULL; item = item->next)
-        if (g_strcmp0 (gtk_menu_item_get_label (item->data), "Paste _Selection") == 0)
-          paste_selection = item->data;
-      g_assert_nonnull (paste_selection);
       image = NULL;
       find_menu_image (paste_selection, &image);
       g_assert_true (GTK_IS_IMAGE (image));
