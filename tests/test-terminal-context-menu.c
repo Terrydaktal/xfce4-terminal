@@ -250,11 +250,29 @@ context_through_opsec_viewer (Fixture *fixture,
       _exit (127);
     }
   gboolean viewer_ready = ready (fixture);
+  g_autoptr (GtkAccelGroup) group = gtk_accel_group_new ();
+  gtk_window_add_accel_group (GTK_WINDOW (fixture->window), group);
+  g_object_set (fixture->widget, "accel-group", group, NULL);
   g_signal_connect (fixture->widget, "context-menu", G_CALLBACK (menu_requested), &menus);
   g_signal_connect (fixture->widget, "commit", G_CALLBACK (committed), bytes);
+  gboolean pages_routed = FALSE;
+  g_autofree gchar *shortcuts = NULL;
   g_autofree gchar *selection = NULL;
   if (viewer_ready)
     {
+      g_assert_true (gtk_accel_groups_activate (G_OBJECT (fixture->window), GDK_KEY_Page_Up, GDK_SHIFT_MASK));
+      g_assert_true (gtk_accel_groups_activate (G_OBJECT (fixture->window), GDK_KEY_Page_Down, GDK_SHIFT_MASK));
+      pages_routed = g_str_equal (bytes->str, native ? "\033[5;2~\033[6;2~" : "");
+      g_string_truncate (bytes, 0);
+      key_event (fixture, GDK_KEY_c, GDK_CONTROL_MASK);
+      key_event (fixture, GDK_KEY_C, GDK_CONTROL_MASK | GDK_SHIFT_MASK);
+      key_event (fixture, GDK_KEY_Return, 0);
+      key_event (fixture, GDK_KEY_Return, GDK_SHIFT_MASK);
+      key_event (fixture, GDK_KEY_Return, GDK_CONTROL_MASK);
+      key_event (fixture, GDK_KEY_Return, GDK_MOD1_MASK);
+      key_event (fixture, GDK_KEY_KP_Enter, GDK_SHIFT_MASK);
+      shortcuts = g_strdup (bytes->str);
+      g_string_truncate (bytes, 0);
       drag (fixture, 0, 0.1, 5.1);
       right_click (fixture, 0);
       selection = vte_terminal_get_text_selected (fixture->terminal, VTE_FORMAT_TEXT);
@@ -268,6 +286,9 @@ context_through_opsec_viewer (Fixture *fixture,
 
   g_assert_true (viewer_ready);
   g_assert_cmpuint (menus, ==, native ? 1 : 0);
+  g_assert_true (pages_routed);
+  g_assert_cmpstr (shortcuts, ==, native ? "\003\033[99;6u\r\033[13;2u\033[13;5u\033[13;3u\033[13;2u"
+                                         : "\003\003\r\r\r\033\r\r");
   if (native)
     {
       g_assert_cmpstr (selection, ==, "alpha");

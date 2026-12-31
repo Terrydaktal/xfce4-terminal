@@ -133,7 +133,8 @@ rules, install Application Launcher or replace the desktop's window decoration.
   text selection when applications capture the mouse** to make ordinary
   dragging select locally and Shift-drag give control back to the program.
 - **Use the right history and menu.** Shift+Page Up and Shift+Page Down can
-  page through a local tmux pane instead of the outer VTE buffer. In eligible local
+  page through local tmux and Pi-opsec history instead of the outer VTE
+  buffer. Ordinary terminals retain local scrolling. In eligible local
   tmux panes and the recognised Pi Opsec viewer, drag to select visible
   text locally without holding Shift. Right-click opens the terminal menu
   without disturbing the selection. Generic SSH and Mosh connections are not
@@ -402,7 +403,7 @@ them as colours. Other decorations may show the marks themselves.
 ## 7. Keys and desktop behaviour
 
 - **Keep Ctrl+Shift+C distinct from Ctrl+C.** VTE normally encodes both as
-  the same interrupt byte. When a local tmux client is receiving the keys,
+  the same interrupt byte. For local tmux and managed Pi-opsec viewers,
   including through a restored Fish wrapper, the terminal sends the shifted
   combination as CSI-u (`ESC [ 99 ; 6 u`). Matching tmux rules can handle
   copy separately from interrupt or quit, per viewer. Direct Codex can
@@ -415,7 +416,7 @@ them as colours. Other decorations may show the marks themselves.
   Return or keypad Enter sends Ctrl+J to recognised foreground Codex,
   Gemini and agy programs, including versioned names. Ordinary Enter and
   unrelated applications keep their usual behaviour.
-- **Defer the pane decision to tmux.** With a local tmux client in front,
+- **Defer the pane decision to tmux.** For local tmux and managed Pi-opsec viewers,
   send three distinct CSI-u modified Enter sequences instead of flattening
   them into Return. The optional [tmux bindings](contrib/tmux-modified-enter.conf)
   check `pane_current_command` at keypress time, translate only matching

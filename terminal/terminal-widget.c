@@ -3792,11 +3792,11 @@ terminal_widget_key_press_event (GtkWidget *widget,
         }
     }
 
-  /* VTE otherwise sends ETX for both chords. A restored Fish process may
-   * own the foreground group even though tmux is receiving the keystrokes. */
+  /* Preserve Shift across both local and guest tmux attachments. VTE
+   * otherwise sends ETX for both chords. */
   if (gdk_keyval_to_lower (event->keyval) == GDK_KEY_c
       && (event->state & mask) == (GDK_CONTROL_MASK | GDK_SHIFT_MASK)
-      && terminal_widget_tmux_client_for_pty (vte_terminal_get_pty (VTE_TERMINAL (widget))) > 0)
+      && terminal_widget_attachment_supports (TERMINAL_WIDGET (widget), TERMINAL_ATTACHMENT_STREAM_KEYS))
     {
       vte_terminal_feed_child (VTE_TERMINAL (widget), "\033[99;6u", -1);
       return TRUE;
@@ -3815,15 +3815,7 @@ terminal_widget_key_press_event (GtkWidget *widget,
           || (event->state & mask) == GDK_CONTROL_MASK
           || (event->state & mask) == GDK_MOD1_MASK))
     {
-      TerminalForegroundApplication application = terminal_widget_foreground_application (TERMINAL_WIDGET (widget));
-
-      if (application == TERMINAL_FOREGROUND_CODEX)
-        {
-          /* Map modified Enter newline shortcuts to Ctrl+J (LF). */
-          vte_terminal_feed_child (VTE_TERMINAL (widget), "\n", 1);
-          return TRUE;
-        }
-      if (application == TERMINAL_FOREGROUND_TMUX)
+      if (terminal_widget_attachment_supports (TERMINAL_WIDGET (widget), TERMINAL_ATTACHMENT_STREAM_KEYS))
         {
           /* Preserve the modifier so tmux can choose the action for its active
            * pane. VTE otherwise collapses Shift/Ctrl+Enter to ordinary Enter. */
@@ -3831,6 +3823,12 @@ terminal_widget_key_press_event (GtkWidget *widget,
                                   : (event->state & mask) == GDK_CONTROL_MASK ? "\033[13;5u"
                                                                            : "\033[13;3u";
           vte_terminal_feed_child (VTE_TERMINAL (widget), sequence, strlen (sequence));
+          return TRUE;
+        }
+      if (terminal_widget_foreground_application (TERMINAL_WIDGET (widget)) == TERMINAL_FOREGROUND_CODEX)
+        {
+          /* Map modified Enter newline shortcuts to Ctrl+J (LF). */
+          vte_terminal_feed_child (VTE_TERMINAL (widget), "\n", 1);
           return TRUE;
         }
     }
@@ -4243,7 +4241,7 @@ terminal_widget_action_scroll_page (TerminalWidget *widget, gboolean up)
   GtkAdjustment *adjustment;
 
   /* VTE owns normal scrollback; a tmux attachment keeps its own history. */
-  if (terminal_widget_tmux_client_for_pty (vte_terminal_get_pty (terminal)) > 0)
+  if (terminal_widget_attachment_supports (widget, TERMINAL_ATTACHMENT_STREAM_KEYS))
     {
       vte_terminal_feed_child (terminal, up ? "\033[5;2~" : "\033[6;2~", -1);
       return TRUE;

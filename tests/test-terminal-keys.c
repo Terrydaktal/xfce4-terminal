@@ -273,6 +273,8 @@ tmux_page_keys (Fixture *fixture, gconstpointer data)
 static void
 tmux_keys (Fixture *fixture, gconstpointer data)
 {
+  gboolean wrapped = g_str_has_prefix (data, "wrapped:");
+  const gchar *name = wrapped ? (const gchar *) data + strlen ("wrapped:") : data;
   gchar *tmux = g_find_program_in_path ("tmux");
   gchar *directory;
   gchar *socket;
@@ -292,7 +294,7 @@ tmux_keys (Fixture *fixture, gconstpointer data)
   directory = g_dir_make_tmp ("xfce-terminal-keys-XXXXXX", NULL);
   socket = g_build_filename (directory, "socket", NULL);
   config = g_build_filename (directory, "tmux.conf", NULL);
-  ai = g_build_filename (directory, (const gchar *) data, NULL);
+  ai = g_build_filename (directory, name, NULL);
   other = g_build_filename (directory, "cat", NULL);
   ai_output = g_build_filename (directory, "ai-input", NULL);
   other_output = g_build_filename (directory, "other-input", NULL);
@@ -300,12 +302,14 @@ tmux_keys (Fixture *fixture, gconstpointer data)
   g_assert_cmpint (symlink (self, other), ==, 0);
   config_text = g_strdup_printf ("source-file '%s/contrib/tmux-modified-enter.conf'\n"
                                  "set -s exit-unattached on\nset -s extended-keys off\n"
+                                 "bind -n C-c send-keys -l PLAIN\n"
                                  "bind -n C-S-c send-keys -l SHIFTED\n",
                                  TEST_SOURCE_DIR);
   g_assert_true (g_file_set_contents (config, config_text, -1, NULL));
-  gchar *start[] = { tmux, "-S", socket, "-f", config, "new-session", "-s", "keys", "-n", "ai",
-                    ai, "--record-input", ai_output, NULL };
-  child = spawn_foreground (fixture, start);
+  gchar *start[] = { "/bin/sh", "-c", "\"$@\"; :", "keys-wrapper",
+                     tmux, "-S", socket, "-f", config, "new-session", "-s", "keys", "-n", "ai",
+                     ai, "--record-input", ai_output, NULL };
+  child = spawn_foreground (fixture, wrapped ? start : &start[4]);
   check_recording (ai_output, "");
   send_enter_keys (fixture);
   check_recording (ai_output, "\r\n\n\n\n\n");
@@ -323,8 +327,9 @@ tmux_keys (Fixture *fixture, gconstpointer data)
   tmux_command (previous);
   key_event (fixture, GDK_KEY_Return, GDK_SHIFT_MASK);
   check_recording (ai_output, "\r\n\n\n\n\n\n");
+  key_event (fixture, GDK_KEY_c, GDK_CONTROL_MASK);
   key_event (fixture, GDK_KEY_C, GDK_CONTROL_MASK | GDK_SHIFT_MASK);
-  check_recording (ai_output, "\r\n\n\n\n\n\nSHIFTED");
+  check_recording (ai_output, "\r\n\n\n\n\n\nPLAINSHIFTED");
   gchar *stop[] = { tmux, "-S", socket, "kill-server", NULL };
   tmux_command (stop);
   stop_child (child);
@@ -359,6 +364,7 @@ main (int argc, char **argv)
   g_test_add ("/keys/direct-agy", Fixture, "agy", setup, direct_keys, teardown);
   g_test_add ("/keys/direct-other", Fixture, "cat", setup, direct_keys, teardown);
   g_test_add ("/keys/tmux-active-pane", Fixture, "codex", setup, tmux_keys, teardown);
+  g_test_add ("/keys/tmux-wrapped", Fixture, "wrapped:codex", setup, tmux_keys, teardown);
   g_test_add ("/keys/tmux-versioned-codex", Fixture, "codex-dev", setup, tmux_keys, teardown);
   g_test_add ("/keys/tmux-gemini", Fixture, "gemini", setup, tmux_keys, teardown);
   g_test_add ("/keys/tmux-agy", Fixture, "agy", setup, tmux_keys, teardown);
