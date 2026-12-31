@@ -24,6 +24,68 @@ mechanics = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(mechanics)
 
 
+class KWinScriptTests(unittest.TestCase):
+    def setUp(self):
+        self.backend = object.__new__(mechanics.Backend)
+        self.backend.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.backend.directory.cleanup)
+        self.backend.connection = Mock()
+        self.backend.connection.get_unique_name.return_value = ":1.2"
+        self.backend.GLib = Mock(Error=OSError)
+        self.backend.kwin_owner = ":1.1"
+        self.backend.lock = threading.Lock()
+        self.backend.pending = {}
+        self.backend.call = self.call
+        self.nodes = {1, 2, 3}
+        self.loaded, self.ran, self.unloaded = [], [], []
+        self.publish = True
+
+    def call(self, owner, path, interface, method, signature=None, values=None):
+        self.assertEqual(owner, self.backend.kwin_owner)
+        if method == "Introspect":
+            return ["<node>" + "".join(f'<node name="Script{i}"/>' for i in self.nodes) + "</node>"]
+        if method == "loadScript":
+            identifier = 3 + len(self.loaded)
+            self.loaded.append(values[1])
+            if self.publish:
+                self.nodes.add(identifier)
+            return [identifier]
+        if method == "run":
+            self.ran.append(path)
+            event, reply = next(iter(self.backend.pending.values()))
+            reply["ok"] = {"pid": 123}
+            event.set()
+            return []
+        if method == "unloadScript":
+            self.unloaded.append(values[0])
+            return [True]
+        self.fail(method)
+
+    def tearDown(self):
+        self.assertEqual(self.unloaded, self.loaded[::-1])
+        self.assertEqual(len(set(self.loaded)), len(self.loaded))
+        self.assertFalse(self.backend.pending)
+        self.assertFalse(list(Path(self.backend.directory.name).iterdir()))
+
+    def test_run_only_newly_registered_script(self):
+        self.assertEqual(self.backend.kwin("capture", pid=123), {"pid": 123})
+        self.assertEqual(self.ran, ["/Scripting/Script4"])
+        self.assertEqual(len(self.loaded), 2)
+
+    def test_free_id_runs_once(self):
+        self.nodes = {0, 1, 2}
+        self.backend.kwin("capture", pid=123)
+        self.assertEqual(self.ran, ["/Scripting/Script3"])
+        self.assertEqual(len(self.loaded), 1)
+
+    def test_no_registered_free_id_never_runs_a_script(self):
+        self.publish = False
+        with self.assertRaisesRegex(processes.UpdateError, "free script ID"):
+            self.backend.kwin("place", pid=123)
+        self.assertFalse(self.ran)
+        self.assertEqual(len(self.loaded), 16)
+
+
 class ProgramUpdateTests(unittest.TestCase):
     JOB = "application-update-1797075030000-17"
 

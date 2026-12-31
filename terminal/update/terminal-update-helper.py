@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import uuid
+from xml.etree import ElementTree
 
 from core import Replacement, gate
 from processes import UpdateError, identity
@@ -232,25 +233,41 @@ class Backend:
             raise UpdateError(f"Expected one control API for replacement PID {pid}; found {len(owners)}")
         return owners.pop()
 
+    def kwin_script_nodes(self):
+        xml = self.call(self.kwin_owner, "/Scripting", "org.freedesktop.DBus.Introspectable",
+                        "Introspect")[0]
+        return {node.get("name") for node in ElementTree.fromstring(xml).findall("node")}
+
     def kwin(self, action, **values):
         nonce = uuid.uuid4().hex
-        name = f"xfce-terminal-update-{nonce}"
         event, response = threading.Event(), {}
-        with self.lock:
-            self.pending[nonce] = (event, response)
         request = {"service": self.connection.get_unique_name(), "path": PATH,
                    "nonce": nonce, "action": action, **values}
         script = Path(self.directory.name) / f"{nonce}.js"
-        script.write_text("var request = " + json.dumps(request) + ";\n" +
-                          Path(__file__).with_name("kwin.js").read_text())
-        loaded = False
+        loaded = []
+        with self.lock:
+            self.pending[nonce] = (event, response)
         try:
-            script_id = self.call(self.kwin_owner, "/Scripting", "org.kde.kwin.Scripting", "loadScript",
-                                  "(ss)", [str(script), name])[0]
-            if script_id < 0:
-                raise UpdateError("KWin refused the terminal placement helper")
-            loaded = True
-            self.call(self.kwin_owner, f"/Scripting/Script{script_id}", "org.kde.kwin.Script", "run")
+            script.write_text("var request = " + json.dumps(request) + ";\n" +
+                              Path(__file__).with_name("kwin.js").read_text())
+            # KWin can assign IDs by script count even when there are holes.
+            # Keep collisions loaded but unstarted so the next ID can advance.
+            occupied = self.kwin_script_nodes()
+            for attempt in range(16):
+                name = f"xfce-terminal-update-{nonce}-{attempt}"
+                script_id = self.call(self.kwin_owner, "/Scripting", "org.kde.kwin.Scripting", "loadScript",
+                                      "(ss)", [str(script), name])[0]
+                if script_id < 0:
+                    raise UpdateError("KWin refused the terminal placement helper")
+                loaded.append(name)
+                node = f"Script{script_id}"
+                registered = self.kwin_script_nodes()
+                if node in registered and node not in occupied:
+                    break
+                occupied = registered
+            else:
+                raise UpdateError("KWin could not allocate a free script ID for the terminal placement helper")
+            self.call(self.kwin_owner, f"/Scripting/{node}", "org.kde.kwin.Script", "run")
             if not event.wait(3):
                 raise UpdateError(f"KWin did not answer the {action} request")
             if "error" in response:
@@ -261,7 +278,7 @@ class Backend:
         except self.GLib.Error as error:
             raise UpdateError(f"KWin {action} failed: {error.message}") from error
         finally:
-            if loaded:
+            for name in reversed(loaded):
                 try:
                     self.call(self.kwin_owner, "/Scripting", "org.kde.kwin.Scripting", "unloadScript", "(s)", [name])
                 except self.GLib.Error:
