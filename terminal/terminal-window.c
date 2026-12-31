@@ -2208,112 +2208,11 @@ terminal_window_notebook_create_window (GtkNotebook *notebook,
 
 
 
-static void
-terminal_window_update_item_window_free (gpointer data)
-{
-  g_weak_ref_clear (data);
-  g_free (data);
-}
-
-static void
-terminal_window_update_item_sensitive (TerminalBuildMonitor *monitor,
-                                       GtkWidget *item)
-{
-  GWeakRef *reference = g_object_get_data (G_OBJECT (item), "terminal-update-window");
-  TerminalWindow *window = g_weak_ref_get (reference);
-
-  gtk_widget_set_sensitive (item, window != NULL
-                                  && !gtk_widget_in_destruction (GTK_WIDGET (window))
-                                  && !window->priv->drop_down
-                                  && !terminal_update_is_pending (GTK_WINDOW (window))
-                                  && terminal_build_monitor_has_update (monitor));
-  g_clear_object (&window);
-}
-
-static const gchar *
-terminal_window_update_application_name (const gchar *application)
-{
-  if (g_strcmp0 (application, "codex") == 0)
-    return "Codex";
-  if (g_strcmp0 (application, "pi") == 0 || g_strcmp0 (application, "opsec-pi") == 0)
-    return "Pi";
-  return application;
-}
-
-static gboolean
-terminal_window_application_update_tab_matches (TerminalWindow *window,
-                                                GtkWidget *item)
-{
-  return window->priv->active != NULL &&
-         g_strcmp0 (terminal_screen_get_uuid (window->priv->active),
-                    g_object_get_data (G_OBJECT (item), "terminal-update-tab")) == 0;
-}
-
-static gboolean
-terminal_window_application_has_update (TerminalApplicationMonitor *monitor)
-{
-  return terminal_application_monitor_is_stale (monitor)
-         || terminal_application_monitor_reload_required (monitor);
-}
-
-static void
-terminal_window_update_application_item (TerminalApplicationMonitor *monitor,
-                                         GtkWidget *item)
-{
-  GWeakRef *reference = g_object_get_data (G_OBJECT (item), "terminal-update-window");
-  TerminalWindow *window = g_weak_ref_get (reference);
-  const gchar *application = terminal_application_monitor_get_update_target (monitor, NULL, NULL);
-  gboolean available = application != NULL && window != NULL
-                       && !gtk_widget_in_destruction (GTK_WIDGET (window))
-                       && !window->priv->drop_down
-                       && terminal_window_application_update_tab_matches (window, item);
-  if (available)
-    {
-      gchar *label;
-      if (g_str_equal (application, "fish"))
-        label = g_strdup (_("Restart Fish"));
-      else if (g_str_equal (application, "pi") && terminal_application_monitor_reload_required (monitor))
-        label = g_strdup (_("Restart Pi"));
-      else
-        /* Translators: %s is the detected application's name. */
-        label = g_strdup_printf (_("Update %s"), terminal_window_update_application_name (application));
-      gtk_menu_item_set_label (GTK_MENU_ITEM (item), label);
-      g_free (label);
-    }
-  gtk_widget_set_sensitive (item, available
-                            && terminal_window_application_has_update (monitor)
-                            && terminal_screen_get_input_enabled (window->priv->active)
-                            && !terminal_update_is_pending (GTK_WINDOW (window)));
-  gtk_widget_set_visible (item, available);
-  g_clear_object (&window);
-}
-
-static void
-terminal_window_action_update_application (TerminalWindow *window,
-                                           GtkWidget *item)
-{
-  GPid pid;
-  guint64 start_ticks;
-  const gchar *application = terminal_application_monitor_get_update_target (
-    window->priv->application_monitor, &pid, &start_ticks);
-
-  if (application == NULL || window->priv->drop_down
-      || !terminal_window_application_has_update (window->priv->application_monitor)
-      || !terminal_window_application_update_tab_matches (window, item)
-      || !terminal_screen_get_input_enabled (window->priv->active))
-    return;
-
-  terminal_update_application (GTK_WINDOW (window), terminal_window_get_uuid (window),
-                               terminal_screen_get_uuid (window->priv->active), application,
-                               gtk_menu_item_get_label (GTK_MENU_ITEM (item)), pid, start_ticks);
-}
-
 static GtkWidget *
-terminal_window_get_context_menu (TerminalScreen *screen,
+terminal_window_get_context_menu (TerminalScreen *screen G_GNUC_UNUSED,
                                   TerminalWindow *window)
 {
-  GtkWidget *context_menu, *update_item, *application_item, *open_tab;
-  GWeakRef *update_window;
+  GtkWidget *context_menu, *open_tab;
   GList *children, *lp;
 
   g_return_val_if_fail (TERMINAL_IS_WINDOW (window), NULL);
@@ -2322,29 +2221,6 @@ terminal_window_get_context_menu (TerminalScreen *screen,
 
   xfce_gtk_menu_item_new_from_action_entry (get_action_entry (TERMINAL_WINDOW_ACTION_SHOW_INFO), G_OBJECT (window), GTK_MENU_SHELL (context_menu));
   xfce_gtk_menu_item_new_from_action_entry (get_action_entry (TERMINAL_WINDOW_ACTION_PREFERENCES), G_OBJECT (window), GTK_MENU_SHELL (context_menu));
-  update_item = xfce_gtk_menu_item_new_from_action_entry (get_action_entry (TERMINAL_WINDOW_ACTION_UPDATE_IN_PLACE), G_OBJECT (window), GTK_MENU_SHELL (context_menu));
-  update_window = g_new0 (GWeakRef, 1);
-  g_weak_ref_init (update_window, window);
-  g_object_set_data_full (G_OBJECT (update_item), "terminal-update-window", update_window,
-                          terminal_window_update_item_window_free);
-  g_signal_connect_object (window->priv->build_monitor, "changed",
-                           G_CALLBACK (terminal_window_update_item_sensitive), update_item, 0);
-  terminal_window_update_item_sensitive (window->priv->build_monitor, update_item);
-  application_item = xfce_gtk_image_menu_item_new_from_icon_name (
-    "", _("Update the active application without replacing this terminal window"), NULL,
-    G_CALLBACK (terminal_window_action_update_application), G_OBJECT (window),
-    "view-refresh", GTK_MENU_SHELL (context_menu));
-  gtk_widget_set_no_show_all (application_item, TRUE);
-  update_window = g_new0 (GWeakRef, 1);
-  g_weak_ref_init (update_window, window);
-  g_object_set_data_full (G_OBJECT (application_item), "terminal-update-window", update_window,
-                          terminal_window_update_item_window_free);
-  g_object_set_data_full (G_OBJECT (application_item), "terminal-update-tab",
-                          g_strdup (terminal_screen_get_uuid (screen)), g_free);
-  g_signal_connect_object (window->priv->application_monitor, "changed",
-                           G_CALLBACK (terminal_window_update_application_item), application_item, 0);
-  terminal_window_update_application_item (window->priv->application_monitor, application_item);
-  terminal_application_monitor_refresh (window->priv->application_monitor);
   xfce_gtk_menu_append_separator (GTK_MENU_SHELL (context_menu));
 
   terminal_window_menu_add_section (window, context_menu, MENU_SECTION_COPY | MENU_SECTION_PASTE, FALSE);

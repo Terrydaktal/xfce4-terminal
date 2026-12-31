@@ -263,37 +263,36 @@ write failures. Saving as HTML requires the private renderer.
 
 ## 5. Updates and recovery
 
-**Update Terminal** replaces a window. **Update Codex**, **Update Pi**,
-**Restart Pi**, **Update agy** and **Restart Fish** act on a program without
-replacing its window. All use installed builds. None downloads source,
-compiles a program or upgrades a running tmux server.
+Right-click and choose **Show Info** to manage updates and restarts in
+Application Launcher. The terminal marks outdated builds and configuration
+changes in the title, but keeps update and restart buttons out of the
+right-click menu. Updating the terminal replaces its window. Updating an
+individual program keeps the window open. Both use installed builds.
 
 | What's running | What happens when you update the terminal |
 | --- | --- |
-| Local tmux | Check the client protocol and attachment options, start the current client and reattach to the exact existing server and session. The pane programs keep running. |
+| Local tmux | Check the client protocol and attachment options, then reattach the latest installed client to the same session. The server and pane programs keep running. |
 | Managed Pi Opsec viewer | Reattach the viewer to its existing guest pane. Replacing the viewer does not restart Pi in the VM. |
 | Plain Codex | Resume the identified conversation, not whichever chat happens to be most recent. A normal exit returns to interactive Fish in the replacement tab. |
 | Plain shell or another supported program | Start a new process with its working directory and supported launch state. A fresh shell does not inherit shell-local variables. |
 | Unverified, busy or changed target | Refuse the unsafe operation rather than guess which process to stop. |
 
-- **Update just the active application.** The context menu follows the
-  supported foreground program, including the active tmux pane, not the
-  server, a background process or another pane. Current native builds are
-  greyed out. Codex activity must be verifiably safe to interrupt.
+- **Update just the active application.** In **Show Info**, choose the
+  supported foreground program, including the one in the active tmux pane,
+  rather than replacing the window. Codex activity must be verifiably safe
+  to interrupt.
 - **Restart the right Pi session.** A compatible supervisor can retain the
-  exact chat and draft. Extension or launch-profile changes offer **Restart
-  Pi**; an SDK change takes priority as **Update Pi**. A current Pi has a
-  disabled **Update Pi**. Pi Opsec checks the build inside the guest and
-  needs a cooperative guest restart channel. The terminal does not type a
-  restart command into the pane.
-- **Reload Fish independently.** **Restart Fish** starts a fresh shell in the
+  exact chat and draft. Extension or launch-profile changes require a
+  restart; an SDK update takes priority. Pi Opsec checks the build inside
+  the guest and needs a cooperative guest restart channel. The terminal
+  does not type a restart command into the pane.
+- **Restart Fish independently.** A fresh shell starts in the
   same directory for a replaced executable or newer user configuration.
   The dedicated return shell is kept available through a window handover.
-- **Only offer a usable replacement.** **Update Terminal** stays visible
-  and changes sensitivity even with the menu open. A different usable
-  executable or private renderer enables it. A click authorises the
-  verified preview without a second confirmation dialog. A stale terminal
-  build preview can be refreshed once, not retried indefinitely.
+- **Require a usable replacement.** The terminal checks for a different
+  usable executable or private renderer before starting a window update.
+  A stale terminal build preview can be refreshed once, not retried
+  indefinitely.
 - **Use one restart policy.** Application Launcher's daemon identifies
   applications and decides whether and how to resume them. The terminal
   and its on-demand helper manage the tabs, pseudo-terminals (PTYs) and
@@ -580,8 +579,8 @@ meson compile -C build
 ```
 
 Meson remembers the choice. Keep the standalone build available while
-using it. After a compatible SilkVTE rebuild, open a new process or use
-**Update Terminal**; no terminal rebuild is required. Set
+using it. After a compatible SilkVTE rebuild, open a new process or update
+the terminal through **Show Info**; no terminal rebuild is required. Set
 `-Dsilkvte-build=auto` to restore discovery.
 
 ## Project layout

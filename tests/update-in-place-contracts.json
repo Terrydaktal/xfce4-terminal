@@ -9,8 +9,10 @@
   "contracts": [
     {
       "id": "UPDATE-01",
-      "behavior": "The Update Terminal context-menu item always remains visible, is greyed out without a different usable binary and becomes enabled when one is detected, including availability changes while the menu is open",
+      "behavior": "The context menu starts with Show Info and Preferences and has no update or restart entries, even when a replacement becomes available. A configured terminal update shortcut still requires a different usable build",
       "tests": [
+        "/terminal/menu/show-info",
+        "/terminal/title/active-application-build",
         "/terminal/update/context-menu",
         "/terminal/update/no-new-build",
         "/terminal/update/unavailable-target"
@@ -18,7 +20,7 @@
     },
     {
       "id": "UPDATE-13",
-      "behavior": "The application update entry follows the active supported process, including inside tmux, without exposing tmux itself. It greys out current native builds, accepts tracker operation IDs, and uses the menu click as consent for the exact preview. Current builds, target mismatches, and busy or unverified Codex activity are refused",
+      "behavior": "Application update requests target the exact supported process, including inside tmux, and accept tracker operation IDs. Current builds, target mismatches, and busy or unverified Codex activity are refused",
       "tests": [
         "/application/tmux-active-pane",
         "/terminal/title/active-application-build",
@@ -42,7 +44,7 @@
     },
     {
       "id": "UPDATE-03",
-      "behavior": "Clicking a terminal or application update authorizes its verified restart without a confirmation dialog; the original window stays held until replacement application verification and final commit",
+      "behavior": "An authorized terminal or application update proceeds without a second confirmation dialog; the original window stays held until replacement application verification and final commit",
       "tests": [
         "/terminal/update/one-click-fish",
         "/terminal/update/one-click-non-tmux",
@@ -119,7 +121,7 @@
     },
     {
       "id": "UPDATE-10",
-      "behavior": "The terminal menu and enhanced native clients use one mechanics helper and one shared daemon-owned application policy. Missing or old lifecycle support refuses before application shutdown. For older running terminals without update/hold APIs, the daemon supplies external CLI/KWin mechanics with the same coordinator, optionally using ListTerminals; no tab API requires exactly one window and controlling PTY. There is no duplicate Codex/session detector in the terminal helper",
+      "behavior": "The terminal action and native D-Bus clients use one mechanics helper and one shared daemon-owned application policy. Missing or old lifecycle support refuses before application shutdown. For older running terminals without update/hold APIs, the daemon supplies external CLI/KWin mechanics with the same coordinator, optionally using ListTerminals; no tab API requires exactly one window and controlling PTY. There is no duplicate Codex/session detector in the terminal helper",
       "tests": [
         "/terminal/update/context-menu",
         "/terminal/update/context-menu-with-launcher",

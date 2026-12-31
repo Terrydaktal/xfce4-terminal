@@ -993,6 +993,8 @@ replace_application_image (const gchar *source,
   g_free (temporary);
 }
 
+static void assert_window_menu_header (GtkWidget *menu);
+
 static void
 window_application_title (void)
 {
@@ -1030,12 +1032,7 @@ window_application_title (void)
   GtkWidget *menu = NULL;
   g_signal_emit_by_name (screen, "get-context-menu", &menu);
   g_object_ref_sink (menu);
-  GList *items = gtk_container_get_children (GTK_CONTAINER (menu));
-  GtkWidget *application_update = g_list_nth_data (items, 3);
-  g_assert_true (gtk_widget_get_visible (application_update));
-  g_assert_true (gtk_widget_get_sensitive (application_update));
-  g_assert_cmpstr (gtk_menu_item_get_label (GTK_MENU_ITEM (application_update)), ==, "Update Codex");
-  g_list_free (items);
+  assert_window_menu_header (menu);
   raw = terminal_screen_get_title (screen);
   g_assert_cmpstr (raw, ==, expected); /* The raw title is not rewritten by the terminal. */
   g_free (raw);
@@ -1043,20 +1040,16 @@ window_application_title (void)
 
   replace_application_image (APPLICATION_FIXTURE, program);
   wait_window_title (window, "codex - project - Terminal");
-  g_assert_true (gtk_widget_get_visible (application_update));
-  g_assert_false (gtk_widget_get_sensitive (application_update));
-  gtk_menu_item_activate (GTK_MENU_ITEM (application_update));
-  g_assert_false (terminal_update_is_pending (GTK_WINDOW (window)));
+  assert_window_menu_header (menu);
   replace_application_image (APPLICATION_FIXTURE_NEXT, program);
   wait_window_title (window, expected);
-  g_assert_true (gtk_widget_get_sensitive (application_update));
 
   other = terminal_screen_new (&other_attr, 80, 24);
   g_object_set (other, "custom-title", "node - other - Terminal", NULL);
   terminal_window_add (TERMINAL_WINDOW (window), other);
   terminal_screen_launch_child (other);
   wait_window_title (window, "node - other - Terminal");
-  g_assert_false (gtk_widget_get_visible (application_update));
+  assert_window_menu_header (menu);
   gtk_widget_destroy (menu);
   g_object_unref (menu);
   GtkNotebook *notebook = GTK_NOTEBOOK (gtk_widget_get_ancestor (GTK_WIDGET (screen), GTK_TYPE_NOTEBOOK));
@@ -1090,16 +1083,15 @@ window_application_title (void)
 }
 
 static void
-wait_update_item (GtkWidget *item, gboolean sensitive)
+wait_update_available (gboolean available)
 {
   TerminalBuildMonitor *monitor = terminal_build_monitor_get ();
   gint64 deadline = g_get_monotonic_time () + 5 * G_TIME_SPAN_SECOND;
 
   terminal_build_monitor_refresh (monitor);
-  while (gtk_widget_get_sensitive (item) != sensitive && g_get_monotonic_time () < deadline)
+  while (terminal_build_monitor_has_update (monitor) != available && g_get_monotonic_time () < deadline)
     settle ();
-  g_assert_cmpint (gtk_widget_get_sensitive (item), ==, sensitive);
-  g_assert_true (gtk_widget_get_visible (item));
+  g_assert_cmpint (terminal_build_monitor_has_update (monitor), ==, available);
   g_object_unref (monitor);
 }
 
@@ -1163,11 +1155,19 @@ assert_window_menu_header (GtkWidget *menu)
 
   g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 0)), ==, "Show _Info");
   g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 1)), ==, "Pr_eferences...");
-  g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 2)), ==, "_Update Terminal");
-  g_assert_false (gtk_widget_get_visible (g_list_nth_data (items, 3)));
-  g_assert_true (GTK_IS_SEPARATOR_MENU_ITEM (g_list_nth_data (items, 4)));
-  g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 5)), ==, "_Copy");
-  g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 6)), ==, "Copy as _HTML");
+  g_assert_true (GTK_IS_SEPARATOR_MENU_ITEM (g_list_nth_data (items, 2)));
+  g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 3)), ==, "_Copy");
+  g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 4)), ==, "Copy as _HTML");
+  for (GList *item = items; item != NULL; item = item->next)
+    {
+      const gchar *label = gtk_menu_item_get_label (item->data);
+      if (label != NULL)
+        {
+          g_assert_false (g_str_has_prefix (label, "_Update "));
+          g_assert_false (g_str_has_prefix (label, "Update "));
+          g_assert_false (g_str_has_prefix (label, "Restart "));
+        }
+    }
   g_assert_cmpstr (gtk_menu_item_get_label (g_list_last (items)->data), ==, "Zoom");
   find_menu_image (g_list_nth_data (items, 0), &image);
   g_assert_true (GTK_IS_IMAGE (image));
@@ -1197,9 +1197,9 @@ show_info_context_menu (Fixture *fixture, gconstpointer data G_GNUC_UNUSED)
   g_object_ref_sink (menu);
   assert_window_menu_header (menu);
   GList *items = gtk_container_get_children (GTK_CONTAINER (menu));
-  g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 13)), ==, "Paste _Selection");
-  g_assert_true (GTK_IS_SEPARATOR_MENU_ITEM (g_list_nth_data (items, 14)));
-  g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 15)), ==, "Open _Tab");
+  g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 11)), ==, "Paste _Selection");
+  g_assert_true (GTK_IS_SEPARATOR_MENU_ITEM (g_list_nth_data (items, 12)));
+  g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 13)), ==, "Open _Tab");
   gtk_menu_item_activate (GTK_MENU_ITEM (items->data));
   g_list_free (items);
   gint64 deadline = g_get_monotonic_time () + 5 * G_TIME_SPAN_SECOND;
@@ -1246,18 +1246,18 @@ inspect_link_menu (GSignalInvocationHint *hint, guint n_values,
     {
       GList *items = gtk_container_get_children (GTK_CONTAINER (menu));
       assert_window_menu_header (menu);
-      GtkWidget *copy = g_list_nth_data (items, 7);
+      GtkWidget *copy = g_list_nth_data (items, 5);
       g_assert_cmpstr (gtk_menu_item_get_label (GTK_MENU_ITEM (copy)), ==, inspection->copy_label);
-      g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 8)), ==, "Copy All Scrollback");
-      GtkWidget *paste_selection = g_list_nth_data (items, 14);
+      g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 6)), ==, "Copy All Scrollback");
+      GtkWidget *paste_selection = g_list_nth_data (items, 12);
       g_assert_cmpstr (gtk_menu_item_get_label (GTK_MENU_ITEM (paste_selection)), ==, "Paste _Selection");
-      g_assert_true (GTK_IS_SEPARATOR_MENU_ITEM (g_list_nth_data (items, 15)));
-      GtkWidget *open = g_list_nth_data (items, 16);
+      g_assert_true (GTK_IS_SEPARATOR_MENU_ITEM (g_list_nth_data (items, 13)));
+      GtkWidget *open = g_list_nth_data (items, 14);
       g_assert_cmpstr (gtk_menu_item_get_label (GTK_MENU_ITEM (open)), ==, inspection->open_label);
-      g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 17)), ==, "Open _Tab");
-      g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 18)), ==, "Open T_erminal");
-      g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 19)), ==, "_Open File Manager Here");
-      g_assert_true (GTK_IS_SEPARATOR_MENU_ITEM (g_list_nth_data (items, 20)));
+      g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 15)), ==, "Open _Tab");
+      g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 16)), ==, "Open T_erminal");
+      g_assert_cmpstr (gtk_menu_item_get_label (g_list_nth_data (items, 17)), ==, "_Open File Manager Here");
+      g_assert_true (GTK_IS_SEPARATOR_MENU_ITEM (g_list_nth_data (items, 18)));
       GtkWidget *image = NULL;
       const gchar *icon_name = NULL;
       find_menu_image (copy, &image);
@@ -1354,46 +1354,42 @@ update_context_menu (Fixture *fixture, gconstpointer data)
 {
   TerminalScreen *screen = TERMINAL_SCREEN (gtk_widget_get_ancestor (fixture->widget, TERMINAL_TYPE_SCREEN));
   GtkWidget *menu = NULL;
-  GtkWidget *update = NULL;
-  GList *items;
+  const gchar *accel = "<Actions>/terminal-window/update-in-place";
   guint launcher_calls = 0, registration = 0;
   GDBusConnection *launcher = data != NULL ? watch_launcher_calls (&launcher_calls, &registration) : NULL;
+  /* Removing the menu entry must not remove a user's configured shortcut. */
+  gtk_accel_map_change_entry (accel, GDK_KEY_F12, GDK_CONTROL_MASK, TRUE);
   g_signal_emit_by_name (screen, "get-context-menu", &menu);
   g_assert_nonnull (menu);
   g_object_ref_sink (menu);
   gtk_widget_show_all (menu);
   assert_window_menu_header (menu);
-  items = gtk_container_get_children (GTK_CONTAINER (menu));
-  for (GList *item = items; item != NULL; item = item->next)
-    if (g_strcmp0 (gtk_menu_item_get_label (item->data), "_Update Terminal") == 0)
-      update = item->data;
-  g_list_free (items);
-  g_assert_nonnull (update);
-  g_assert_true (gtk_widget_get_visible (update));
-  g_assert_false (gtk_widget_get_sensitive (update));
-  gtk_menu_item_activate (GTK_MENU_ITEM (update));
+  wait_update_available (FALSE);
+  g_assert_true (gtk_accel_groups_activate (G_OBJECT (fixture->window), GDK_KEY_F12, GDK_CONTROL_MASK));
   g_assert_false (terminal_update_is_pending (GTK_WINDOW (fixture->window)));
 
-  /* An open menu follows availability, independently of the stale-title state. */
+  /* Availability changes must not add update actions to the open menu. */
   replace_build_candidate ("/usr/bin/true");
-  wait_update_item (update, TRUE);
+  wait_update_available (TRUE);
+  assert_window_menu_header (menu);
   g_assert_cmpint (g_chmod (build_candidate, 0600), ==, 0);
-  wait_update_item (update, FALSE);
+  wait_update_available (FALSE);
   g_assert_cmpint (g_chmod (build_candidate, 0700), ==, 0);
-  wait_update_item (update, TRUE);
+  wait_update_available (TRUE);
   replace_build_candidate ("/dev/null");
-  wait_update_item (update, FALSE);
-  gtk_menu_item_activate (GTK_MENU_ITEM (update));
+  wait_update_available (FALSE);
+  g_assert_true (gtk_accel_groups_activate (G_OBJECT (fixture->window), GDK_KEY_F12, GDK_CONTROL_MASK));
   g_assert_false (terminal_update_is_pending (GTK_WINDOW (fixture->window)));
   replace_build_candidate ("/usr/bin/true");
-  wait_update_item (update, TRUE);
+  wait_update_available (TRUE);
   g_assert_cmpint (g_unlink (build_candidate), ==, 0);
-  wait_update_item (update, FALSE);
+  wait_update_available (FALSE);
   replace_build_candidate (self);
-  wait_update_item (update, FALSE);
+  wait_update_available (FALSE);
   replace_build_candidate ("/usr/bin/true");
-  wait_update_item (update, TRUE);
-  gtk_menu_item_activate (GTK_MENU_ITEM (update));
+  wait_update_available (TRUE);
+  g_assert_true (gtk_accel_groups_activate (G_OBJECT (fixture->window), GDK_KEY_F12, GDK_CONTROL_MASK));
+  gtk_accel_map_change_entry (accel, 0, 0, TRUE);
   g_assert_true (terminal_update_is_pending (GTK_WINDOW (fixture->window)));
   gtk_widget_destroy (menu);
   g_object_unref (menu);
