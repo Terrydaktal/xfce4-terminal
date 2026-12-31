@@ -179,6 +179,64 @@ wrapped_spaced_path (const gchar *kind)
   return NULL;
 }
 
+static gchar *
+hover_match (Fixture *fixture, gdouble column, gdouble row)
+{
+  GdkEvent *event = pointer_event_at (fixture, GDK_ENTER_NOTIFY, 0, column, row);
+  gtk_widget_event (fixture->widget, event);
+  gdk_event_free (event);
+  event = pointer_event_at (fixture, GDK_BUTTON_PRESS, 0, column, row);
+  gchar *match = vte_terminal_match_check_event (fixture->terminal, event, NULL);
+  gdk_event_free (event);
+  return match;
+}
+
+static gchar *
+tmux_edge_head (gint columns)
+{
+  return g_strdup_printf ("releases/%0*d", columns - (int) strlen ("releases/"), 1);
+}
+
+static gchar *
+check_edge_path (Fixture *fixture, gdouble column, gdouble row)
+{
+  g_autofree gchar *left = g_strdup_printf ("~/releases-%u/f54d945a888a9f5098c6", g_random_int ());
+  const gchar *right = "d27162918b9350c3bc6fe28f184c5a9c6e530ea8b635/prompts/context.txt";
+  g_autofree gchar *relative = g_strconcat (left + 2, right, NULL);
+  gchar *target = g_build_filename (g_get_home_dir (), relative, NULL);
+  g_autofree gchar *directory = g_path_get_dirname (target);
+  g_autofree gchar *expected = g_strconcat (left, "\n", right, NULL);
+  g_autofree gchar *continuous = g_strconcat (left, right, NULL);
+  gint padding = vte_terminal_get_column_count (fixture->terminal) - strlen (left);
+  g_assert_cmpint (padding, >, 1);
+  g_assert_cmpint (g_mkdir_with_parents (directory, 0700), ==, 0);
+  enum { MISSING, SHORT, SOFT, SPLIT, SHORT_AGAIN, SPLIT_AGAIN };
+  for (gint trial = MISSING; trial <= SPLIT_AGAIN; trial++)
+    {
+      /* Neither a nonexistent target nor a short first row is a continuation. */
+      gboolean short_row = trial == SHORT || trial == SHORT_AGAIN;
+      if (trial == SHORT)
+        g_assert_true (g_file_set_contents (target, "context\n", -1, NULL));
+      g_autofree gchar *output = g_strdup_printf ("\033[H\033[2J%*s%s%s%s,\r\n~/other.txt",
+                                                 padding - short_row, "", left, trial == SOFT ? "" : "\r\n", right);
+      vte_terminal_feed (fixture->terminal, output, -1);
+      settle ();
+      g_autofree gchar *match = hover_match (fixture, column, row);
+      if (trial == SOFT)
+        g_assert_cmpstr (match, ==, continuous);
+      else if (trial == MISSING || short_row)
+        g_assert_cmpstr (match, !=, expected);
+      else
+        {
+          g_assert_cmpstr (match, ==, expected);
+          g_free (hover_match (fixture, 3.5, 2.5));
+          g_autofree gchar *again = hover_match (fixture, column, row);
+          g_assert_cmpstr (again, ==, expected);
+        }
+    }
+  return target;
+}
+
 static void
 links_through_tmux (Fixture *fixture, gconstpointer data)
 {
@@ -223,6 +281,7 @@ links_through_tmux (Fixture *fixture, gconstpointer data)
   gboolean literal_hash = strstr (kind, "hash-filename") != NULL;
   gboolean selected = g_strcmp0 (kind, "selected-fragment") == 0;
   gboolean wrapped = g_str_has_prefix (kind, "wrapped-");
+  gboolean edge = g_str_has_prefix (kind, "edge-");
   gboolean padded = g_strcmp0 (kind, "wrapped-padded-native") == 0;
   gboolean line_reference = g_str_has_suffix (kind, "line-reference-native");
   const gchar *spaced_path = wrapped_spaced_path (kind);
@@ -237,7 +296,7 @@ links_through_tmux (Fixture *fixture, gconstpointer data)
   gboolean separate = g_strcmp0 (kind, "wrapped-separate") == 0;
   gboolean wrapped_osc8 = g_strcmp0 (kind, "wrapped-osc8") == 0;
   gboolean listing = g_str_has_prefix (kind, "listing-");
-  if (listing && g_str_has_suffix (kind, "-native"))
+  if ((listing || edge) && g_str_has_suffix (kind, "-native"))
     native = TRUE;
   gdouble click_column = pi ? 10.5 : hyphen_top ? 113.5 : wrapped ? separate ? 58.5 : 8.5 : selected ? 55.5 : 3.5;
   gdouble click_row = wrapped && !hyphen_top ? 1.5 : 0.5;
@@ -317,7 +376,7 @@ links_through_tmux (Fixture *fixture, gconstpointer data)
                 "misc-hyperlink-file-manager", manager,
                 NULL);
 
-  if (wrapped || listing)
+  if (wrapped || listing || edge)
     {
       gtk_window_resize (GTK_WINDOW (fixture->window), 1600, 240);
       settle ();
@@ -512,6 +571,24 @@ links_through_tmux (Fixture *fixture, gconstpointer data)
     }
   if (wrapped && !separate && !wrapped_osc8)
     selected_path = wrapped_target;
+  if (edge)
+    {
+      gboolean top = g_str_has_prefix (kind, "edge-top");
+      click_column = top ? vte_terminal_get_column_count (fixture->terminal) - 4.5 : 8.5;
+      click_row = top ? 0.5 : 1.5;
+      if (native)
+        wrapped_target = check_edge_path (fixture, click_column, click_row);
+      else
+        {
+          g_autofree gchar *head = tmux_edge_head (vte_terminal_get_column_count (fixture->terminal));
+          g_autofree gchar *display = g_strconcat (head, "\ndirectory/context.txt", NULL);
+          g_autofree gchar *relative = g_strconcat (head, "directory/context.txt", NULL);
+          g_autofree gchar *match = hover_match (fixture, click_column, click_row);
+          g_assert_cmpstr (match, ==, display);
+          wrapped_target = g_build_filename (pane, relative, NULL);
+        }
+      selected_path = wrapped_target;
+    }
   uri = g_filename_to_uri (selected_path, NULL, NULL);
   if (has_fragment)
     {
@@ -622,7 +699,20 @@ main (int argc, char **argv)
       tcsetattr (0, TCSANOW, &attrs);
       path = g_build_filename (argv[2], "link file.txt", NULL);
       uri = g_filename_to_uri (path, NULL, NULL);
-      if (g_str_has_prefix (argv[3], "listing-"))
+      if (g_strcmp0 (argv[3], "edge-bottom-tmux") == 0)
+        {
+          struct winsize size;
+          if (ioctl (0, TIOCGWINSZ, &size) < 0)
+            return 1;
+          g_autofree gchar *head = tmux_edge_head (size.ws_col);
+          g_autofree gchar *directory = g_strconcat (head, "directory", NULL);
+          g_autofree gchar *file = g_build_filename (directory, "context.txt", NULL);
+          if (g_mkdir_with_parents (directory, 0700) != 0
+              || !g_file_set_contents (file, "context\n", -1, NULL))
+            return 1;
+          output = g_strdup_printf ("\033[H\033[2J%s\r\ndirectory/context.txt,\r\nLINK-READY", head);
+        }
+      else if (g_str_has_prefix (argv[3], "listing-"))
         {
           gchar *directory = g_build_filename (argv[2], ".debug", NULL);
           gchar *directory_uri = g_filename_to_uri (directory, NULL, NULL);
@@ -749,6 +839,9 @@ main (int argc, char **argv)
   g_test_add ("/links/tmux/wrapped-click", Fixture, "wrapped-click", setup, links_through_tmux, teardown);
   g_test_add ("/links/tmux/wrapped-motion", Fixture, "wrapped-motion", setup, links_through_tmux, teardown);
   g_test_add ("/links/native/wrapped-hover", Fixture, "wrapped-native", setup, links_through_tmux, teardown);
+  g_test_add ("/links/native/edge-top", Fixture, "edge-top-native", setup, links_through_tmux, teardown);
+  g_test_add ("/links/native/edge-bottom", Fixture, "edge-bottom-native", setup, links_through_tmux, teardown);
+  g_test_add ("/links/tmux/edge-bottom", Fixture, "edge-bottom-tmux", setup, links_through_tmux, teardown);
   g_test_add ("/links/native/wrapped-padded", Fixture, "wrapped-padded-native", setup, links_through_tmux, teardown);
   g_test_add ("/links/native/line-reference", Fixture, "line-reference-native", setup, links_through_tmux, teardown);
   g_test_add ("/links/native/literal-line-reference", Fixture, "literal-line-reference-native", setup, links_through_tmux, teardown);

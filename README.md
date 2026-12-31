@@ -215,8 +215,12 @@ write failures. Saving as HTML requires the private renderer.
   or Mosh title.
 - **Follow a wrapped name from either end.** A path can start on another
   row, wrap after a hyphen, include wide characters or run across padding.
-  Hovering the continuation first works too. Separate directory-listing
-  rows stay separate, including listings with file URIs and OSC 8 labels.
+  Hovering the continuation first works too. VTE already handles normal
+  soft wraps. If an application draws two separate rows and splits a name
+  mid-word, Terminal joins them only when the first part reaches the right
+  edge, the second starts at the left edge and the combined path exists.
+  Separate directory-listing rows stay separate, including listings with
+  file URIs and OSC 8 labels.
   Decimal numbers, permission columns and code fragments are filtered out.
 - **Choose which programs get automatic paths.** Detection is on by default.
   The semicolon-separated application list defaults to `*`. Exclusions

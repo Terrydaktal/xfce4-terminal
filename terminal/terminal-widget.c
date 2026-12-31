@@ -182,6 +182,8 @@ terminal_widget_candidate_to_path (TerminalWidget *widget,
                                    const gchar *candidate,
                                    gboolean auto_detected);
 static gchar *
+terminal_widget_existing_path_to_uri (const gchar *path);
+static gchar *
 terminal_widget_normalize_path_candidate (const gchar *candidate,
                                           gboolean *was_wrapped);
 static gboolean
@@ -284,6 +286,11 @@ struct _TerminalWidget
   GtkAccelGroup *accel_group;
   gint regex_tags[G_N_ELEMENTS (regex_patterns)];
   VteRegex *wrapped_path_row_regex;
+  gchar *edge_path;
+  glong edge_columns;
+  glong edge_prefix;
+  gchar *edge_miss;
+  gint64 edge_miss_until;
   pcre2_code_8 *regex_pcre[G_N_ELEMENTS (regex_patterns)];
   TerminalUnearthSearch *unearth_search;
   TerminalMouseSelection mouse_selection;
@@ -716,6 +723,8 @@ terminal_widget_dispose (GObject *object)
 
   terminal_widget_stop_edge_scroll (widget);
   g_clear_pointer (&widget->wrapped_path_row_regex, vte_regex_unref);
+  g_clear_pointer (&widget->edge_path, g_free);
+  g_clear_pointer (&widget->edge_miss, g_free);
 
   if (widget->unearth_search != NULL)
     g_cancellable_cancel (widget->unearth_search->cancellable);
@@ -1542,6 +1551,94 @@ terminal_widget_shell_quote_input (const gchar *text)
 
 
 
+/* Some TUIs draw separate rows instead of letting the terminal soft-wrap.
+ * Only teach VTE the literal split we verified, never a general rule that
+ * lets arbitrary lines run together. */
+static void
+terminal_widget_set_edge_path (TerminalWidget *widget, guint index, gchar *path, glong prefix)
+{
+  g_free (widget->edge_path);
+  widget->edge_path = path;
+  widget->edge_prefix = prefix;
+  widget->edge_columns = vte_terminal_get_column_count (VTE_TERMINAL (widget));
+  vte_terminal_match_remove (VTE_TERMINAL (widget), widget->regex_tags[index]);
+  widget->regex_tags[index] = -1;
+  terminal_widget_update_highlight_urls (widget);
+}
+
+
+
+static gboolean
+terminal_widget_check_edge_path (TerminalWidget *widget, guint index, GdkEvent *probe,
+                                 gdouble left, gdouble right, gdouble next_y,
+                                 const gchar *hovered_head, gboolean motion)
+{
+  VteTerminal *terminal = VTE_TERMINAL (widget);
+  g_autofree gchar *head = NULL, *tail = NULL, *joined = NULL, *path = NULL, *uri = NULL;
+  g_autofree gchar *link = NULL, *row = NULL;
+  gint tag = -1;
+
+  /* A partial path must actually occupy the last cell. Native soft wraps
+   * are already one match and must not be joined to themselves. */
+  probe->button.x = right;
+  head = vte_terminal_match_check_event (terminal, probe, &tag);
+  if (head == NULL || tag != widget->regex_tags[index] || strchr (head, '/') == NULL
+      || (hovered_head != NULL && !g_str_equal (head, hovered_head))
+      || g_str_has_suffix (head, "/") || g_str_has_suffix (head, "-")
+      || widget->regex_pcre[index] == NULL)
+    return FALSE;
+  link = vte_terminal_hyperlink_check_event (terminal, probe);
+  if (link != NULL)
+    return FALSE;
+  if (strchr (head, '\n') != NULL)
+    return g_strcmp0 (widget->edge_path, head) == 0;
+  vte_terminal_event_check_regex_simple (terminal, probe, &widget->wrapped_path_row_regex, 1, 0, &row);
+  if (row == NULL || strlen (row) > 4096 || !g_str_has_suffix (row, head))
+    return FALSE;
+
+  probe->button.x = left;
+  probe->button.y = next_y;
+  link = vte_terminal_hyperlink_check_event (terminal, probe);
+  if (link != NULL)
+    return FALSE;
+  vte_terminal_event_check_regex_simple (terminal, probe, &widget->wrapped_path_row_regex, 1, 0, &tail);
+  if (tail == NULL || !*tail || *tail == '/' || *tail == '~' || g_ascii_isspace (*tail)
+      || strlen (head) + strlen (tail) >= 4096 || g_str_equal (row, tail))
+    return FALSE;
+
+  joined = g_strconcat (head, tail, NULL);
+  pcre2_match_data_8 *data = pcre2_match_data_create_8 (1, NULL);
+  gint rc = pcre2_match_8 (widget->regex_pcre[index], (PCRE2_SPTR8) joined, strlen (joined),
+                           0, PCRE2_ANCHORED, data, NULL);
+  PCRE2_SIZE end = rc >= 0 ? pcre2_get_ovector_pointer_8 (data)[1] : 0;
+  pcre2_match_data_free_8 (data);
+  if (end <= strlen (head))
+    return FALSE;
+  joined[end] = '\0';
+  tail[end - strlen (head)] = '\0';
+  /* Don't repeat a failed filesystem lookup for every pixel of motion.
+   * Re-entering or clicking always retries immediately. */
+  if (motion && g_get_monotonic_time () < widget->edge_miss_until
+      && g_strcmp0 (joined, widget->edge_miss) == 0)
+    return FALSE;
+  path = terminal_widget_candidate_to_path (widget, joined, FALSE);
+  if (path == NULL || (uri = terminal_widget_existing_path_to_uri (path)) == NULL)
+    {
+      g_free (widget->edge_miss);
+      widget->edge_miss = g_steal_pointer (&joined);
+      widget->edge_miss_until = g_get_monotonic_time () + 250 * G_TIME_SPAN_MILLISECOND;
+      return FALSE;
+    }
+
+  g_autofree gchar *display = g_strconcat (head, "\n", tail, NULL);
+  glong prefix = g_utf8_strlen (row, strlen (row) - strlen (head));
+  if (widget->edge_prefix != prefix || g_strcmp0 (widget->edge_path, display) != 0)
+    terminal_widget_set_edge_path (widget, index, g_steal_pointer (&display), prefix);
+  return TRUE;
+}
+
+
+
 static void
 terminal_widget_prime_wrapped_path (TerminalWidget *widget, GdkEvent *event)
 {
@@ -1554,12 +1651,12 @@ terminal_widget_prime_wrapped_path (TerminalWidget *widget, GdkEvent *event)
   gdouble x, y, scroll, previous_y;
   glong columns, cell_width, cell_height, column = 0;
   gint tag = -1, ambiguous_width;
-  gboolean enabled = FALSE;
+  guint index = G_N_ELEMENTS (regex_patterns);
 
   for (guint i = 0; i < G_N_ELEMENTS (regex_patterns); i++)
     if (regex_patterns[i].type == PATTERN_TYPE_PATH && widget->regex_tags[i] != -1)
-      enabled = TRUE;
-  if (!enabled || parent->enter_notify_event == NULL
+      index = i;
+  if (index == G_N_ELEMENTS (regex_patterns) || parent->enter_notify_event == NULL
       || !gdk_event_get_coords (event, &x, &y))
     return;
 
@@ -1572,6 +1669,8 @@ terminal_widget_prime_wrapped_path (TerminalWidget *widget, GdkEvent *event)
       || y < padding.top || y >= gtk_widget_get_allocated_height (gtk_widget) - padding.bottom)
     return;
 
+  if (widget->edge_path != NULL && widget->edge_columns != columns)
+    terminal_widget_set_edge_path (widget, index, NULL, 0);
   probe = gdk_event_new (GDK_BUTTON_PRESS);
   probe->button.window = g_object_ref (event->any.window);
   probe->button.x = x;
@@ -1584,8 +1683,6 @@ terminal_widget_prime_wrapped_path (TerminalWidget *widget, GdkEvent *event)
   if (match != NULL && (!terminal_widget_regex_tag_is_path (widget, tag)
                         || strchr (match, '\n') != NULL))
     goto out;
-  g_clear_pointer (&match, g_free);
-
   scroll = gtk_adjustment_get_value (gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (widget)));
 #if VTE_CHECK_VERSION(0, 66, 0)
   if (!vte_terminal_get_scroll_unit_is_pixels (terminal))
@@ -1593,17 +1690,24 @@ terminal_widget_prime_wrapped_path (TerminalWidget *widget, GdkEvent *event)
     scroll *= cell_height;
   scroll = (glong) (MAX (scroll, 0) + 0.5) % cell_height;
   previous_y = padding.top + ((glong) ((y - padding.top + scroll) / cell_height) - 0.5) * cell_height - scroll;
-  if (previous_y + cell_height / 2.0 <= padding.top)
-    goto out;
-  previous_y = MAX (previous_y, padding.top);
-
-  /* VTE searches forwards from the hovered row. Check just the preceding
-   * row for a slash/hyphen continuation; never copy the scrollback. */
+  /* Probe only adjacent visible rows, never the scrollback. */
   if (widget->wrapped_path_row_regex == NULL)
     widget->wrapped_path_row_regex = vte_regex_new_for_match ("[^\\r\\n]+", -1, PCRE2_UTF | PCRE2_MULTILINE, NULL);
   if (widget->wrapped_path_row_regex == NULL)
     goto out;
-  probe->button.x = padding.left + 0.5 * cell_width;
+  gdouble left = padding.left + 0.5 * cell_width;
+  gdouble right = padding.left + (columns - 0.5) * cell_width;
+  gdouble next_y = previous_y + 2 * cell_height;
+  gboolean motion = event->type == GDK_MOTION_NOTIFY;
+  if (match != NULL && strchr (match, '/') != NULL
+      && next_y < gtk_widget_get_allocated_height (gtk_widget) - padding.bottom
+      && terminal_widget_check_edge_path (widget, index, probe, left, right, next_y, match, motion))
+    goto out;
+  g_clear_pointer (&match, g_free);
+  if (previous_y + cell_height / 2.0 <= padding.top)
+    goto out;
+  previous_y = MAX (previous_y, padding.top);
+  probe->button.x = left;
   probe->button.y = previous_y;
   text = NULL;
   vte_terminal_event_check_regex_simple (terminal, probe, &widget->wrapped_path_row_regex, 1, 0, &text);
@@ -1613,8 +1717,8 @@ terminal_widget_prime_wrapped_path (TerminalWidget *widget, GdkEvent *event)
       goto out;
     }
   g_strchomp (text);
-  enabled = g_str_has_suffix (text, "/") || g_str_has_suffix (text, "-");
-  if (!enabled)
+  gboolean separator = g_str_has_suffix (text, "/") || g_str_has_suffix (text, "-");
+  if (!separator && (strchr (text, '/') == NULL || strlen (text) < (gsize) columns))
     {
       g_free (text);
       goto out;
@@ -1631,6 +1735,13 @@ terminal_widget_prime_wrapped_path (TerminalWidget *widget, GdkEvent *event)
                      ? g_unichar_iswide_cjk (c) : g_unichar_iswide (c)) ? 2 : 1;
     }
   g_free (text);
+  if (!separator)
+    {
+      if (column != columns
+          || !terminal_widget_check_edge_path (widget, index, probe, left, right, y, NULL, motion))
+        goto out;
+      probe->button.y = previous_y;
+    }
   probe->button.x = padding.left + ((column - 1) % columns + 0.5) * cell_width;
   match = vte_terminal_match_check_event (terminal, probe, &tag);
   if (match == NULL || !terminal_widget_regex_tag_is_path (widget, tag)
@@ -2409,7 +2520,15 @@ terminal_widget_candidate_to_path (TerminalWidget *widget,
       || strlen (candidate) > 4096)
     return NULL;
 
-  raw_candidate = terminal_widget_normalize_path_candidate (candidate, &was_wrapped);
+  if (auto_detected && g_strcmp0 (candidate, widget->edge_path) == 0)
+    {
+      raw_candidate = g_strdup (candidate);
+      gchar *split = strchr (raw_candidate, '\n');
+      memmove (split, split + 1, strlen (split + 1) + 1);
+      was_wrapped = TRUE;
+    }
+  else
+    raw_candidate = terminal_widget_normalize_path_candidate (candidate, &was_wrapped);
   if (raw_candidate == NULL)
     return NULL;
 
@@ -2424,8 +2543,6 @@ terminal_widget_candidate_to_path (TerminalWidget *widget,
         result = g_filename_from_uri (raw_candidate, NULL, NULL);
       goto out;
     }
-
-  cwd_path = terminal_widget_get_current_directory_path (widget);
 
   /* A selection can contain a path followed by a command argument, for
    * example `foo.cpp --line 20`. Keep quoted paths intact, but remove an
@@ -2480,9 +2597,11 @@ terminal_widget_candidate_to_path (TerminalWidget *widget,
         {
           path = g_strdup (trimmed);
         }
-      else if (*trimmed != '\0' && cwd_path != NULL)
+      else if (*trimmed != '\0')
         {
-          path = g_build_filename (cwd_path, trimmed, NULL);
+          cwd_path = terminal_widget_get_current_directory_path (widget);
+          if (cwd_path != NULL)
+            path = g_build_filename (cwd_path, trimmed, NULL);
         }
 
       if (path != NULL)
@@ -4166,6 +4285,8 @@ terminal_widget_update_highlight_urls (TerminalWidget *widget)
 
       if (!should_be_enabled)
         {
+          if (current_pattern->type == PATTERN_TYPE_PATH)
+            g_clear_pointer (&widget->edge_path, g_free);
           if (widget->regex_tags[i] != -1)
             {
               vte_terminal_match_remove (VTE_TERMINAL (widget), widget->regex_tags[i]);
@@ -4183,7 +4304,15 @@ terminal_widget_update_highlight_urls (TerminalWidget *widget)
 
       /* build the regex */
       error = NULL;
-      regex = vte_regex_new_for_match (pattern->pattern, -1,
+      g_autofree gchar *edge_pattern = NULL;
+      if (pattern->type == PATTERN_TYPE_PATH && widget->edge_path != NULL)
+        {
+          g_autofree gchar *literal = g_regex_escape_string (widget->edge_path, -1);
+          /* An identical pair on a shorter first row is not a wrap. */
+          edge_pattern = g_strdup_printf ("(?<=^.{%ld})(?<![-[:alnum:]_./~@#])(?-i:%s)(?![-[:alnum:]_./~@#])|%s",
+                                          widget->edge_prefix, literal, pattern->pattern);
+        }
+      regex = vte_regex_new_for_match (edge_pattern != NULL ? edge_pattern : pattern->pattern, -1,
                                        PCRE2_CASELESS | PCRE2_UTF | PCRE2_UCP
                                        | PCRE2_NO_UTF_CHECK | PCRE2_MULTILINE,
                                        &error);
