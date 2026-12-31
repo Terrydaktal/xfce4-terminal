@@ -235,6 +235,7 @@ tmux_page_keys (Fixture *fixture, gconstpointer data)
   gchar *position[] = { tmux, "-S", socket, "display-message", "-p", "-t", "pages",
                        "#{?pane_in_mode,#{scroll_position},-1}", NULL };
   gchar *size[] = { tmux, "-S", socket, "display-message", "-p", "-t", "pages", "#{pane_height}", NULL };
+  gchar *history[] = { tmux, "-S", socket, "display-message", "-p", "-t", "pages", "#{history_size}", NULL };
   gchar *stop[] = { tmux, "-S", socket, "kill-server", NULL };
 
   tmux_command (start);
@@ -251,6 +252,13 @@ tmux_page_keys (Fixture *fixture, gconstpointer data)
 
   page = tmux_number (size) - 2;
   g_assert_cmpint (page, >, 0);
+  /* An attached client can precede the shell's first output. Copy mode
+   * would then snapshot an empty grid, even after seq finishes. */
+  for (gint64 deadline = g_get_monotonic_time () + 3 * G_USEC_PER_SEC; tmux_number (history) < page;)
+    {
+      g_assert_cmpint (g_get_monotonic_time (), <, deadline);
+      settle ();
+    }
   connect_page_accelerators (fixture);
   activate_page_key (fixture, GDK_KEY_Page_Up);
   wait_for_tmux_number (position, page);
