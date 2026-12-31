@@ -78,6 +78,17 @@ class KWinScriptTests(unittest.TestCase):
         self.assertEqual(self.ran, ["/Scripting/Script3"])
         self.assertEqual(len(self.loaded), 1)
 
+    def test_coordinator_channel_does_not_register_another_script(self):
+        self.backend.placement_path = "/LifecyclePlacement/fixture"
+        self.backend.coordinator_owner = ":1.90"
+        self.backend.call = Mock(return_value=['{"ok":{"pid":123}}'])
+        self.assertEqual(self.backend.kwin("capture", pid=123), {"pid": 123})
+        self.assertEqual(self.backend.call.call_args.args[:4], (
+            ":1.90", "/LifecyclePlacement/fixture", "com.terrydaktal.ApplicationLauncher.Placement1", "Place"))
+        self.backend.call.return_value = ['{"error":"wrong window"}']
+        with self.assertRaisesRegex(processes.UpdateError, "wrong window"):
+            self.backend.kwin("place", pid=123)
+
     def test_no_registered_free_id_never_runs_a_script(self):
         self.publish = False
         with self.assertRaisesRegex(processes.UpdateError, "free script ID"):

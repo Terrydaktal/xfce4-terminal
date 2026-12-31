@@ -42,6 +42,8 @@ def unpack(value):
 
 
 class Backend:
+    placement_path = None
+
     def __init__(self, request):
         import gi
         gi.require_version("Gio", "2.0")
@@ -105,7 +107,12 @@ class Backend:
                 def execute():
                     try:
                         with self.operations:
-                            result = self.operate(action, json.loads(payload))
+                            operation = json.loads(payload)
+                            self.placement_path = operation.pop("placement_path", None)
+                            try:
+                                result = self.operate(action, operation)
+                            finally:
+                                self.placement_path = None
                         reply = dict(ok=result)
                     except Exception as error:
                         reply = dict(error=str(error))
@@ -239,6 +246,16 @@ class Backend:
         return {node.get("name") for node in ElementTree.fromstring(xml).findall("node")}
 
     def kwin(self, action, **values):
+        # A cooperating coordinator owns one script across capture, stage
+        # and commit. Older launchers and coordinator-loss recovery use ours.
+        if self.placement_path:
+            reply = self.call(self.coordinator_owner, self.placement_path,
+                "com.terrydaktal.ApplicationLauncher.Placement1", "Place", "(s)",
+                [json.dumps(dict(action=action, **values))], timeout=12000)
+            result = json.loads(reply[0])
+            if "error" in result:
+                raise UpdateError(result["error"])
+            return result["ok"]
         nonce = uuid.uuid4().hex
         event, response = threading.Event(), {}
         request = {"service": self.connection.get_unique_name(), "path": PATH,
@@ -452,7 +469,7 @@ def serve(request):
             backend.GLib.timeout_add_seconds(60, lambda: (loop.quit(), False)[1])
             return
         try:
-            value = dict(request, protocol=1, token=backend.token)
+            value = dict(request, protocol=1, token=backend.token, placement_protocol=1)
             job_id = backend.call("com.terrydaktal.ApplicationLauncher", "/Lifecycle",
                 "com.terrydaktal.ApplicationLauncher.Lifecycle1", "BeginWindowUpdate", "(s)",
                 [json.dumps(value)], timeout=12000)[0]
