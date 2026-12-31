@@ -441,6 +441,27 @@ through_tmux (Fixture *fixture, gconstpointer data)
 }
 
 static void
+title_with_codex_spinner (void)
+{
+  const gchar *prefix = "t\u0336m\u0336u\u0336x\u0336 - ";
+  const gchar *frames = "\u280b\u2819\u2839\u2838\u283c\u2834\u2826\u2827\u2807\u280f";
+
+  for (const gchar *frame = frames; *frame != '\0'; frame = g_utf8_next_char (frame))
+    {
+      g_autofree gchar *spinner = g_utf8_substring (frame, 0, 1);
+      g_autofree gchar *suffix = g_strconcat (" ", spinner, " - ~/repos/pi-client - Terminal", NULL);
+      g_autofree gchar *title = g_strconcat (prefix, "codex", suffix, NULL);
+      g_autofree gchar *expected = g_strconcat (prefix, struck_codex, suffix, NULL);
+      g_autofree gchar *stale = terminal_application_title_format (title, "codex", TRUE, FALSE);
+      g_autofree gchar *repeat = terminal_application_title_format (stale, "codex", TRUE, FALSE);
+      g_autofree gchar *fresh = terminal_application_title_format (stale, "codex", FALSE, FALSE);
+      g_assert_cmpstr (stale, ==, expected);
+      g_assert_cmpstr (repeat, ==, expected);
+      g_assert_cmpstr (fresh, ==, title);
+    }
+}
+
+static void
 title_format (void)
 {
   const gchar *input[] = { "codex", "Codex - project - Terminal", "notes - codex - Terminal",
@@ -594,6 +615,7 @@ main (int argc, char **argv)
   g_test_init (&argc, &argv, NULL);
   g_setenv ("TERM", "xterm-256color", TRUE);
   g_test_add_func ("/application/title-format", title_format);
+  g_test_add_func ("/application/title-with-codex-spinner", title_with_codex_spinner);
   g_test_add_func ("/application/title-with-retired-agy", title_with_retired_agy);
   g_test_add_func ("/application/title-with-pi-glyph", title_with_pi_glyph);
   g_test_add_func ("/application/title-with-directory", title_with_directory);

@@ -672,7 +672,7 @@ terminal_application_title_format (const gchar *title,
   const gunichar mark = stale ? 0x336 : (can_reload && reload_required ? 0x332 : 0);
   GString *result = g_string_new (NULL);
   gboolean found = FALSE;
-  gboolean is_agy, is_pi;
+  gboolean is_agy, is_pi, is_codex;
   if (label == NULL || label[0] == '\0' || !g_utf8_validate (label, -1, NULL)
       || !g_utf8_validate (title, -1, NULL))
     {
@@ -691,6 +691,7 @@ terminal_application_title_format (const gchar *title,
     }
   is_agy = g_str_equal (label, "agy");
   is_pi = g_str_equal (label, "pi");
+  is_codex = g_str_equal (label, "codex");
 
   for (const gchar *position = title; *position != '\0';)
     {
@@ -710,6 +711,11 @@ terminal_application_title_format (const gchar *title,
             cursor += 2;
         }
       suffix = cursor;
+      /* Skip the activity frame only for the boundary check, not for output. */
+      if (boundary && *letter == '\0' && is_codex && *suffix == ' ' && suffix[1] != '\0'
+          && g_utf8_strchr ("\u280b\u2819\u2839\u2838\u283c\u2834\u2826\u2827\u2807\u280f",
+                            -1, g_utf8_get_char (suffix + 1)) != NULL)
+        suffix = g_utf8_next_char (suffix + 1);
       if (boundary && *letter == '\0' && is_agy
           && (g_str_has_prefix (suffix, " -c ") || g_str_equal (suffix, " -c")))
         suffix += strlen (" -c");
