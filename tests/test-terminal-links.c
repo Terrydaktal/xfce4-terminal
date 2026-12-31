@@ -9,7 +9,16 @@
 #include "terminal-test-utils.h"
 
 static gchar *self;
-static const gchar listing_prefix[] = "drwxr-xr-x 6.1G lewis 8 Sep 01:27 ";
+
+static const gchar *
+listing_prefix (const gchar *kind)
+{
+  if (strstr (kind, "tree") != NULL)
+    return " 338.7M \u2502   \u251c\u2500\u2500 ";
+  if (strstr (kind, "twig") != NULL)
+    return " 4.0K ";
+  return "drwxr-xr-x 6.1G lewis 8 Sep 01:27 ";
+}
 
 static gboolean
 wait_for_text (VteTerminal *terminal, const gchar *expected)
@@ -128,16 +137,17 @@ check_listing_boundaries (Fixture *fixture, const gchar *kind, const gchar *pane
 {
   gboolean osc8 = strstr (kind, "osc8") != NULL;
   gboolean uri_label = strstr (kind, "uri") != NULL;
+  gdouble link_column = g_utf8_strlen (listing_prefix (kind), -1) + 3.5;
   gchar *directory = g_build_filename (pane, ".debug", NULL);
   gchar *uri = g_filename_to_uri (directory, NULL, NULL);
   gchar *display = uri_label ? g_strconcat (uri, "/", NULL) : g_strdup (".debug/");
 
   for (guint step = 0; step < 3; step++)
     {
-      /* Check permissions both before and after hovering the preceding link. */
+      /* Check metadata both before and after hovering the preceding link. */
       gboolean on_link = step == 1;
       GdkEvent *event = pointer_event_at (fixture, GDK_ENTER_NOTIFY, 0,
-                                         on_link ? strlen (listing_prefix) + 3.5 : 3.5,
+                                         on_link ? link_column : 3.5,
                                          on_link ? 0.5 : 1.5);
       gint tag;
       gchar *match;
@@ -145,7 +155,7 @@ check_listing_boundaries (Fixture *fixture, const gchar *kind, const gchar *pane
       gtk_widget_event (fixture->widget, event);
       gdk_event_free (event);
       event = pointer_event_at (fixture, GDK_BUTTON_PRESS, 0,
-                                 on_link ? strlen (listing_prefix) + 3.5 : 3.5,
+                                 on_link ? link_column : 3.5,
                                  on_link ? 0.5 : 1.5);
       match = on_link && osc8 ? vte_terminal_hyperlink_check_event (fixture->terminal, event)
                              : vte_terminal_match_check_event (fixture->terminal, event, &tag);
@@ -159,7 +169,7 @@ check_listing_boundaries (Fixture *fixture, const gchar *kind, const gchar *pane
       gdk_event_free (event);
     }
 
-  click_position (fixture, 0, strlen (listing_prefix) + 3.5, 0.5, GDK_2BUTTON_PRESS);
+  click_position (fixture, 0, link_column, 0.5, GDK_2BUTTON_PRESS);
   gchar *selection = vte_terminal_get_text_selected (fixture->terminal, VTE_FORMAT_TEXT);
   g_assert_cmpstr (selection, ==, display);
   vte_terminal_unselect_all (fixture->terminal);
@@ -306,7 +316,7 @@ links_through_tmux (Fixture *fixture, gconstpointer data)
     click_column = strlen ("(./source.txt:46:") + 0.5;
   if (listing)
     {
-      click_column = strlen (listing_prefix) + 3.5;
+      click_column = g_utf8_strlen (listing_prefix (kind), -1) + 3.5;
       click_row = 1.5;
     }
   GAppInfo *handler;
@@ -714,17 +724,17 @@ main (int argc, char **argv)
         }
       else if (g_str_has_prefix (argv[3], "listing-"))
         {
+          const gchar *prefix = listing_prefix (argv[3]);
           gchar *directory = g_build_filename (argv[2], ".debug", NULL);
           gchar *directory_uri = g_filename_to_uri (directory, NULL, NULL);
           if (g_mkdir (directory, 0700) != 0)
             return 1;
           if (strstr (argv[3], "osc8") != NULL)
             output = g_strdup_printf ("\033[H\033[2J%s\033[34m\033]8;;%s\033\\.debug/\033]8;;\033\\\033[0m\r\n%s./source.txt\r\nLINK-READY",
-                                      listing_prefix, directory_uri, listing_prefix);
+                                      prefix, directory_uri, prefix);
           else
             output = g_strdup_printf ("\033[H\033[2J%s\033[34m%s/\033[0m\r\n%s./source.txt\r\nLINK-READY",
-                                      listing_prefix, strstr (argv[3], "uri") != NULL ? directory_uri : ".debug",
-                                      listing_prefix);
+                                      prefix, strstr (argv[3], "uri") != NULL ? directory_uri : ".debug", prefix);
           g_free (directory_uri);
           g_free (directory);
         }
@@ -857,6 +867,10 @@ main (int argc, char **argv)
   g_test_add ("/links/native/wrapped-hyphen-hover", Fixture, "wrapped-hyphen-native", setup, links_through_tmux, teardown);
   g_test_add ("/links/native/listing", Fixture, "listing-native", setup, links_through_tmux, teardown);
   g_test_add ("/links/tmux/listing", Fixture, "listing-tmux", setup, links_through_tmux, teardown);
+  g_test_add ("/links/native/listing-tree", Fixture, "listing-tree-native", setup, links_through_tmux, teardown);
+  g_test_add ("/links/tmux/listing-tree-osc8", Fixture, "listing-tree-osc8-tmux", setup, links_through_tmux, teardown);
+  g_test_add ("/links/native/listing-twig-osc8", Fixture, "listing-twig-osc8-native", setup, links_through_tmux, teardown);
+  g_test_add ("/links/tmux/listing-twig", Fixture, "listing-twig-tmux", setup, links_through_tmux, teardown);
   g_test_add ("/links/native/listing-osc8", Fixture, "listing-osc8-native", setup, links_through_tmux, teardown);
   g_test_add ("/links/tmux/listing-osc8", Fixture, "listing-osc8-tmux", setup, links_through_tmux, teardown);
   g_test_add ("/links/native/listing-uri", Fixture, "listing-uri-native", setup, links_through_tmux, teardown);

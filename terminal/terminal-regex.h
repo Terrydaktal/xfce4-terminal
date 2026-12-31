@@ -125,10 +125,13 @@
 /* Optional colon-prefixed port, e.g. ":1080", "" */
 #define PORT "(?x: \\:" N_1_65535 " )?"
 
-/* A permission-prefixed listing row is a separate entry, not a path fragment.
- * Require a complete mode token so names such as drwxr-xr-x-notes still wrap. */
+/* Listing metadata starts a new entry. Require a complete column so names
+ * such as drwxr-xr-x-notes and 4.0K/weights.bin can still wrap. */
 #define PATH_LISTING_PERMISSIONS "(?x: [bcdlpsD?-] [r-] [w-] [xSs-] [r-] [w-] [xSs-] [r-] [w-] [xTt-] [.+@]? (?= [[:space:]] | $ ) )"
-#define PATH_ROW_BREAK "(?: \\r? \\n (?! [[:blank:]]* " PATH_LISTING_PERMISSIONS " ) )"
+#define PATH_LISTING_SIZE "(?x: [0-9]++ (?: \\.[0-9]++ )? (?: B | [KMGTPEZY] (?: i?B )? ) [[:blank:]]++ \\S )"
+/* Tree branches can follow time, count and indentation columns. */
+#define PATH_LISTING_TREE "(?x: [^\\r\\n]{0,80} [\\x{250C}\\x{2514}\\x{251C}] \\x{2500}{2} [[:blank:]] )"
+#define PATH_ROW_BREAK "(?: \\r? \\n (?! [[:blank:]]*+ (?: " PATH_LISTING_PERMISSIONS " | " PATH_LISTING_SIZE " | " PATH_LISTING_TREE " ) ) )"
 
 /* Omit the parentheses, see below. A newline is accepted only when it does
  * not begin another URL and the next terminal line contains URI punctuation.
@@ -195,6 +198,6 @@
                         "\" (?: / | ~/ | \\.{1,2}/ ) [^[:cntrl:]\"]+ \" | ' (?: / | ~/ | \\.{1,2}/ ) [^[:cntrl:]']+ ' | " \
                         FILE_PATH_SLASHED " " FILE_PATH_ANNOTATION " | \\. (?=" FILE_PATH_CHARS "*[[:alpha:]_]) " FILE_PATH_COMPONENT " " FILE_PATH_ANNOTATION " | " \
                         "(?: Makefile | GNUmakefile | Dockerfile | Containerfile | Jenkinsfile | Procfile | README | LICENSE | CHANGELOG | Kconfig | configure | meson\\.build ) " FILE_PATH_ANNOTATION " | " \
-                        "(?=" FILE_PATH_CHARS "*[[:alpha:]_]) " FILE_PATH_COMPONENT_NONGREEDY " \\. " FILE_PATH_COMPONENT_NONGREEDY " " FILE_PATH_ANNOTATION " ) " FILE_PATH_END " )"
+                        "(?! " PATH_LISTING_SIZE " ) (?=" FILE_PATH_CHARS "*[[:alpha:]_]) " FILE_PATH_COMPONENT_NONGREEDY " \\. " FILE_PATH_COMPONENT_NONGREEDY " " FILE_PATH_ANNOTATION " ) " FILE_PATH_END " )"
 
 #endif /* !TERMINAL_REGEX_H */

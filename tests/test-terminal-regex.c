@@ -77,10 +77,13 @@ static void
 test_listing_boundaries (void)
 {
   const gchar *paths[] = { ".debug/", "models/", "./.debug/", "/tmp/.debug/", "~/artifacts/", "artifacts/anatomy-" };
-  const gchar *modes[] = {
+  const gchar *rows[] = {
     "drwxr-xr-x", "-rw-r--r--", "lrwxrwxrwx", "crw-rw----", "brw-rw----",
     "prw-------", "srwxrwxrwx", "drwxr-xr-x+", "drwxr-xr-x.", "drwxr-xr-x@",
     "-rwsr-Sr-T", "-rwxrwxrwt",
+    "338.7M \u2502   \u251c\u2500\u2500 uv-build*", "4.0K fixtures/", "132B report.txt",
+    "1.2GiB archive/", "\u250c\u2500\u2500 first/", "\u2514\u2500\u2500 last/",
+    "30 Dec 02:38 \u251c\u2500\u2500 source.txt", "0d 5f \u251c\u2500\u2500 prompts/",
   };
   const gchar *breaks[] = { "\n", "\r\n", "\n    ", "\r\n\t", " \n    " };
   const gchar *patterns[] = { REGEX_FILE_PATH, REGEX_URL_FILE, REGEX_URL_AS_IS };
@@ -90,11 +93,11 @@ test_listing_boundaries (void)
     {
       pcre2_code *code = compile_pattern (patterns[pattern]);
       for (guint path = 0; path < G_N_ELEMENTS (paths); path++)
-        for (guint mode = 0; mode < G_N_ELEMENTS (modes); mode++)
+        for (guint row = 0; row < G_N_ELEMENTS (rows); row++)
           for (guint line_break = 0; line_break < G_N_ELEMENTS (breaks); line_break++)
             for (guint metadata = 0; metadata < 2; metadata++)
               {
-                gchar *text = g_strconcat (prefixes[pattern], paths[path], breaks[line_break], modes[mode],
+                gchar *text = g_strconcat (prefixes[pattern], paths[path], breaks[line_break], rows[row],
                                            metadata ? " 2 lewis 6.1G 8 Sep 01:27 .config/" : "", NULL);
                 PCRE2_SIZE start, end;
                 gint result = match (code, text, &start, &end);
@@ -119,6 +122,7 @@ test_permission_like_path_components (void)
     "artifacts/\n    drwxr-xr-x-notes.txt",
     "artifacts/\r\ndrwxr-xr-x.json",
     "artifacts/anatomy-\n  drwxr-xr-x-notes/report.json",
+    "artifacts/\n    338.7M-notes.txt", "models/\n4.0K/weights.bin", "data/\n132B.txt",
   };
 
   for (guint i = 0; i < G_N_ELEMENTS (cases); i++)
@@ -271,6 +275,10 @@ test_file_path_boundaries (void)
   g_assert_cmpint (match (code, "Makefile", NULL, NULL), >=, 0);
   g_assert_cmpint (match (code, "tests.output_contract.CopyPreviewContractTests.test_non_utf8", NULL, NULL), >=, 0);
   g_assert_cmpint (match (code, "57216.795612", NULL, NULL), ==, PCRE2_ERROR_NOMATCH);
+  g_assert_cmpint (match (code, " 338.7M \u251c\u2500\u2500 uv-build*", NULL, NULL), ==, PCRE2_ERROR_NOMATCH);
+  g_assert_cmpint (match (code, " 4.0K report.txt", &start, &end), >=, 0);
+  g_assert_cmpuint (start, ==, strlen (" 4.0K "));
+  g_assert_cmpuint (end, ==, strlen (" 4.0K report.txt"));
   g_assert_cmpint (match (code, wrapped_absolute, &start, &end), >=, 0);
   g_assert_cmpuint (start, ==, 0);
   g_assert_cmpuint (end, ==, strlen (wrapped_absolute));

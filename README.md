@@ -219,8 +219,9 @@ write failures. Saving as HTML requires the private renderer.
   soft wraps. If an application draws two separate rows and splits a name
   mid-word, Terminal joins them only when the first part reaches the right
   edge, the second starts at the left edge and the combined path exists.
-  Separate directory-listing rows stay separate, including listings with
-  file URIs and OSC 8 labels.
+  Directory listings stay separate: a trailing slash won't pull in the
+  next row's permissions, file size or tree branches, even with file URIs
+  and OSC 8 labels.
   Decimal numbers, permission columns and code fragments are filtered out.
 - **Choose which programs get automatic paths.** Detection is on by default.
   The semicolon-separated application list defaults to `*`. Exclusions
