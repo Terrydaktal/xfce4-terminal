@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -404,7 +405,8 @@ class GateTests(unittest.TestCase):
             child = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
             try:
                 # The socket can be ready before VTE's async spawn callback sets child_pid.
-                self.assertTrue(select.select(gates.sockets, [], [], 3)[0])
+                gates.wait_for_children(child, time.monotonic() + 3, lambda: None)
+                self.assertTrue(select.select(gates.sockets, [], [], 0)[0])
                 self.assertFalse(gates.ready([dict(child_pid=0)]))
                 self.assertIsNone(child.poll())
                 self.assertTrue(self.wait_ready(gates, child.pid))
@@ -620,6 +622,7 @@ class ReplacementTests(unittest.TestCase):
             class Gates:
                 def __init__(self, *arguments): pass
                 def commands(self, *arguments): return [["/bin/true"]]
+                def wait_for_children(self, *arguments): backend.events.append("children-connected")
                 def ready(self, *arguments): backend.events.append("gates-ready"); return True
                 def release(self): backend.events.append("release-programs")
                 def close(self): backend.events.append("gates-closed")
@@ -662,6 +665,7 @@ class ReplacementTests(unittest.TestCase):
         backend = self.run_staging()
         self.assertEqual(backend.status["phase"], "complete", backend.status)
         events = backend.events
+        self.assertLess(events.index("children-connected"), events.index("gates-ready"))
         self.assertLess(events.index("gates-ready"), events.index("close-original"))
         self.assertLess(events.index("release-programs"), events.index("close-original"))
         self.assertLess(events.index("application-verified-by-coordinator"), events.index("close-original"))

@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import select
 import shlex
 import socket
 import stat
@@ -137,6 +138,21 @@ class StartupGates:
             commands.append([*command, "--", *tab["argv"]])
         return commands
 
+    def wait_for_children(self, process, deadline, check_cancelled):
+        # Wait for each child to connect, without accepting or releasing it.
+        # ready() still validates every peer against the tab's actual PID.
+        pending = select.poll()
+        for listener in self.sockets:
+            pending.register(listener, select.POLLIN)
+        remaining = len(self.sockets)
+        while remaining and process.poll() is None and time.monotonic() < deadline:
+            check_cancelled()
+            for fd, events in pending.poll(200):
+                if not events & select.POLLIN:
+                    raise UpdateError("Replacement startup gate failed")
+                pending.unregister(fd)
+                remaining -= 1
+
     def ready(self, records):
         if len(records) != len(self.sockets):
             return False
@@ -206,6 +222,7 @@ class Replacement:
     def __init__(self, request, backend, helper):
         self.request, self.backend, self.helper = request, backend, str(Path(helper).resolve())
         self.snapshot = self.replacement = self.directory = self.gates = None
+        self.owner = None
         self.descriptor = None
         self.released = self.closed = False
 
@@ -316,12 +333,14 @@ class Replacement:
                 executable=f"/proc/self/fd/{self.descriptor}", pass_fds=(self.descriptor,), env=environment,
                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
         deadline, last = time.monotonic() + 30, "The replacement has not registered"
+        self.gates.wait_for_children(self.replacement, deadline, self.backend.check_cancelled)
         while time.monotonic() < deadline:
             self.backend.check_cancelled()
             if self.replacement.poll() is not None:
                 raise UpdateError("Replacement exited: " + (Path(self.directory.name) / "replacement.log").read_text(errors="replace")[-8192:])
             try:
-                self.owner = self.backend.terminal_owner(self.replacement.pid)
+                if not self.owner:
+                    self.owner = self.backend.terminal_owner(self.replacement.pid)
                 self.verify_replacement_build()
                 records = self.backend.records(self.owner)
                 if len(records) != len(tabs) or any(row["active"] != tab["active"] or os.path.realpath(row["working_directory"]) != tab["cwd"]
@@ -335,7 +354,8 @@ class Replacement:
                 return self.records()
             except (UpdateError, OSError) as error:
                 last = str(error)
-                time.sleep(0.05)
+                # A connected child can briefly precede VTE publishing its PID.
+                time.sleep(0.01)
         raise UpdateError("Replacement not ready; original retained: " + last)
 
     def verify_replacement_build(self):
