@@ -80,7 +80,8 @@ context_menu_test = executable(
   dependencies: [glib, gio, gtk, vte, pcre2, libxfce4ui, libxfce4util, xfconf, libutempter],
 )
 
-test('terminal-context-menu', context_menu_test, timeout: 30,
+# The Opsec viewer cases hold the primary selection across a right-click.
+test('terminal-context-menu', context_menu_test, timeout: 30, is_parallel: false,
   env: {'TERM': 'xterm-256color'})
 
 keys_test = executable(

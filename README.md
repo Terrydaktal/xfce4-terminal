@@ -133,10 +133,11 @@ rules, install Application Launcher or replace the desktop's window decoration.
   text selection when applications capture the mouse** to make ordinary
   dragging select locally and Shift-drag give control back to the program.
 - **Use the right history and menu.** Shift+Page Up and Shift+Page Down can
-  page through a local tmux pane instead of the outer VTE buffer. Plain
-  right-click opens the terminal menu in eligible local tmux panes and
-  the recognised Pi Opsec viewer without disturbing the selection. A
-  generic SSH or Mosh connection is not treated as a local tmux client.
+  page through a local tmux pane instead of the outer VTE buffer. In eligible local
+  tmux panes and the recognised Pi Opsec viewer, drag to select visible
+  text locally without holding Shift. Right-click opens the terminal menu
+  without disturbing the selection. Generic SSH and Mosh connections are not
+  treated as local tmux clients.
 - **Recognise restored viewers and older servers.** Routing follows the
   verified foreground job through a Fish wrapper after a restore. For
   older range-only tmux builds, held drags can use compatible selection-only

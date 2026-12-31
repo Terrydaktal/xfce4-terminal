@@ -1203,7 +1203,7 @@ terminal_widget_foreground_match (VtePty *pty, gboolean (*matches) (pid_t))
   if (group <= 0)
     return -1;
   if (matches (group))
-    return group;
+    return tcgetpgrp (fd) == group ? group : -1;
 
   /* A non-interactive shell may retain the foreground group while the
    * application runs as a child. Avoid a system-wide scan on input. */
@@ -1218,27 +1218,33 @@ terminal_widget_tmux_client_for_pty (VtePty *pty)
 }
 
 static gboolean
-terminal_widget_tmux_uses_native_context_menu (TerminalWidget *widget)
+terminal_widget_process_is_opsec_viewer (pid_t pid)
+{
+  g_autofree gchar *viewer = terminal_tmux_opsec_viewer_path (pid);
+  return viewer != NULL;
+}
+
+typedef enum
+{
+  TERMINAL_ATTACHMENT_STREAM_KEYS,
+  TERMINAL_ATTACHMENT_NATIVE_MOUSE
+} TerminalAttachmentCapability;
+
+/* Only share operations that work over the terminal stream. A VM viewer
+ * is never a local tmux PID or a handle to a desktop server socket. */
+static gboolean
+terminal_widget_attachment_supports (TerminalWidget *widget,
+                                     TerminalAttachmentCapability capability)
 {
   VtePty *pty = vte_terminal_get_pty (VTE_TERMINAL (widget));
   pid_t client = terminal_widget_tmux_client_for_pty (pty);
 
-  return client > 0 && terminal_tmux_uses_native_context_menu (client);
-}
+  if (client > 0)
+    return capability == TERMINAL_ATTACHMENT_STREAM_KEYS
+           || terminal_tmux_uses_native_context_menu (client);
 
-static gboolean
-terminal_widget_opsec_viewer_uses_native_context_menu (TerminalWidget *widget)
-{
-#ifdef __linux__
-  VtePty *pty = vte_terminal_get_pty (VTE_TERMINAL (widget));
-  gint fd = pty != NULL ? vte_pty_get_fd (pty) : -1;
-  pid_t group = fd >= 0 ? tcgetpgrp (fd) : -1;
-  g_autofree gchar *viewer = group > 1 ? terminal_tmux_opsec_viewer_path (group) : NULL;
-  return viewer != NULL && tcgetpgrp (fd) == group && getpgid (group) == group;
-#else
-  (void) widget;
-  return FALSE;
-#endif
+  /* Fish may own the foreground group while its startup command runs Pi-opsec. */
+  return terminal_widget_foreground_match (pty, terminal_widget_process_is_opsec_viewer) > 0;
 }
 
 gboolean
@@ -3449,8 +3455,7 @@ terminal_widget_button_press_event (GtkWidget *widget,
         {
           /* tmux always captures the outer mouse, even at a non-mouse-aware shell. */
           if ((event->state & modifiers) == 0
-              && (terminal_widget_tmux_uses_native_context_menu (terminal_widget)
-                  || terminal_widget_opsec_viewer_uses_native_context_menu (terminal_widget)))
+              && terminal_widget_attachment_supports (terminal_widget, TERMINAL_ATTACHMENT_NATIVE_MOUSE))
             intercept = TRUE;
           else
             signal_id = g_signal_connect (G_OBJECT (widget), "commit",
@@ -3463,19 +3468,19 @@ terminal_widget_button_press_event (GtkWidget *widget,
   if (event->type == GDK_BUTTON_PRESS && event->button == 1)
     {
       gboolean prefer_selection;
-      gboolean native_tmux_selection;
+      gboolean native_attachment_selection;
       guint selection_state = event->state & modifiers;
 
       g_object_get (G_OBJECT (terminal_widget->preferences),
                     "misc-prefer-mouse-selection", &prefer_selection, NULL);
-      /* tmux tracks the outer mouse even for text-only panes. Reuse VTE's
-       * exact word/link selection there, but leave mouse-aware apps in charge.
+      /* Local tmux and the Pi Opsec viewer both report mouse events. Keep
+       * selection local wherever the attachment uses the terminal menu.
        * Resolve ownership only on press, never in motion/output hot paths. */
-      native_tmux_selection = (selection_state == 0 || selection_state == GDK_CONTROL_MASK)
-                              && terminal_widget_tmux_uses_native_context_menu (terminal_widget);
-      if (prefer_selection || native_tmux_selection)
+      native_attachment_selection = (selection_state == 0 || selection_state == GDK_CONTROL_MASK)
+                                    && terminal_widget_attachment_supports (terminal_widget, TERMINAL_ATTACHMENT_NATIVE_MOUSE);
+      if (prefer_selection || native_attachment_selection)
         {
-          if (selection_state == 0 || (selection_state == GDK_CONTROL_MASK && native_tmux_selection))
+          if (selection_state == 0 || (selection_state == GDK_CONTROL_MASK && native_attachment_selection))
             {
               if (terminal_widget->tmux_selection_pane != NULL)
                 {
@@ -3488,7 +3493,7 @@ terminal_widget_button_press_event (GtkWidget *widget,
               /* Synthetic Shift must start a new selection, not extend the old one. */
               vte_terminal_unselect_all (VTE_TERMINAL (widget));
             }
-          else if ((event->state & modifiers) == GDK_SHIFT_MASK)
+          else if (selection_state == GDK_SHIFT_MASK)
             terminal_widget->mouse_selection = TERMINAL_MOUSE_SELECTION_APPLICATION;
         }
     }

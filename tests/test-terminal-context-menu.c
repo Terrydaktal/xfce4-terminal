@@ -1,4 +1,4 @@
-/* Right-click routing through a real, private tmux client and VTE widget. */
+/* Attachment routing through a private tmux client or a simulated VM viewer. */
 #define _GNU_SOURCE
 #include <signal.h>
 #include <stdio.h>
@@ -197,7 +197,8 @@ context_through_opsec_viewer (Fixture *fixture,
                               gconstpointer data)
 {
 #ifdef __linux__
-  const gchar *operation = data;
+  gboolean wrapped = g_str_has_prefix (data, "wrapped:");
+  const gchar *operation = wrapped ? (const gchar *) data + strlen ("wrapped:") : data;
   gboolean native = strcmp (operation, "pi-viewer-identity") != 0;
   g_autofree gchar *bin = g_build_filename (g_get_home_dir (), ".local", "bin", NULL);
   g_autofree gchar *entry = g_build_filename (bin, "opsec-vm", NULL);
@@ -228,6 +229,7 @@ context_through_opsec_viewer (Fixture *fixture,
                                      "os.write(1, b'\\x1b[?1002h\\x1b[?1006hCONTEXT-READY\\r\\n')\n"
                                      "while os.read(0, 1024): pass\n", -1, NULL));
   g_object_set (fixture->preferences,
+                "misc-prefer-mouse-selection", FALSE,
                 "misc-hyperlink-open-button", 1u,
                 "misc-right-click-action", TERMINAL_RIGHT_CLICK_ACTION_CONTEXT_MENU,
                 NULL);
@@ -240,17 +242,26 @@ context_through_opsec_viewer (Fixture *fixture,
       for (int fd = 0; fd <= 2; fd++)
         if (dup2 (fixture->slave, fd) < 0)
           _exit (126);
-      execl ("/usr/bin/python3", "/usr/bin/python3", "-I", script, operation, "/workspace", NULL);
+      if (wrapped)
+        execl ("/bin/sh", "sh", "-c", "\"$@\"; exit $?", "sh",
+               "/usr/bin/python3", "-I", script, operation, "/workspace", NULL);
+      else
+        execl ("/usr/bin/python3", "/usr/bin/python3", "-I", script, operation, "/workspace", NULL);
       _exit (127);
     }
   gboolean viewer_ready = ready (fixture);
   g_signal_connect (fixture->widget, "context-menu", G_CALLBACK (menu_requested), &menus);
   g_signal_connect (fixture->widget, "commit", G_CALLBACK (committed), bytes);
+  g_autofree gchar *selection = NULL;
   if (viewer_ready)
-    right_click (fixture, 0);
+    {
+      drag (fixture, 0, 0.1, 5.1);
+      right_click (fixture, 0);
+      selection = vte_terminal_get_text_selected (fixture->terminal, VTE_FORMAT_TEXT);
+    }
   g_signal_handlers_disconnect_by_data (fixture->widget, &menus);
   g_signal_handlers_disconnect_by_data (fixture->widget, bytes);
-  kill (child, SIGTERM);
+  kill (-child, SIGTERM);
   waitpid (child, NULL, 0);
   g_assert_cmpint (g_unlink (entry), ==, 0);
   remove_test_directory (root);
@@ -258,9 +269,16 @@ context_through_opsec_viewer (Fixture *fixture,
   g_assert_true (viewer_ready);
   g_assert_cmpuint (menus, ==, native ? 1 : 0);
   if (native)
-    g_assert_cmpuint (bytes->len, ==, 0);
+    {
+      g_assert_cmpstr (selection, ==, "alpha");
+      g_assert_cmpuint (bytes->len, ==, 0);
+    }
   else
-    g_assert_nonnull (strstr (bytes->str, "\033[<2;"));
+    {
+      g_assert_true (selection == NULL || *selection == '\0');
+      g_assert_nonnull (strstr (bytes->str, "\033[<0;"));
+      g_assert_nonnull (strstr (bytes->str, "\033[<2;"));
+    }
 #else
   (void) fixture;
   (void) data;
@@ -316,6 +334,9 @@ main (int argc,
   g_test_add ("/context/tmux/history", Fixture, "history", setup, context_through_tmux, teardown);
   g_test_add ("/context/opsec/launch", Fixture, "pi", setup, context_through_opsec_viewer, teardown);
   g_test_add ("/context/opsec/reattach", Fixture, "pi-viewer-attach", setup, context_through_opsec_viewer, teardown);
+  g_test_add ("/context/opsec/wrapped-launch", Fixture, "wrapped:pi", setup, context_through_opsec_viewer, teardown);
+  g_test_add ("/context/opsec/wrapped-reattach", Fixture, "wrapped:pi-viewer-attach", setup, context_through_opsec_viewer, teardown);
+  g_test_add ("/context/opsec/wrapped-other", Fixture, "wrapped:pi-viewer-identity", setup, context_through_opsec_viewer, teardown);
   g_test_add ("/context/opsec/other-operation", Fixture, "pi-viewer-identity", setup, context_through_opsec_viewer, teardown);
   int result = g_test_run ();
   g_free (self);
